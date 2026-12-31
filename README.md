@@ -1,6 +1,9 @@
 # mybib
 
-Beschreibung des Projekts folgt.
+Selbst gehostete Web-Anwendung zur Verwaltung von Büchern, DVDs, Blu-rays, CDs, Spielen und ähnlichen Medien – inklusive Prüfung von Verkaufspreisen auf verschiedenen Plattformen. Läuft im Docker-Container und später auch auf einem Raspberry Pi.
+
+- Projektplan & Roadmap: [PLAN.md](PLAN.md)
+- Status: Planung, Grundgerüst folgt
 
 ## Lizenz
 
