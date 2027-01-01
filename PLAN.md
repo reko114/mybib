@@ -15,29 +15,35 @@ Selbst gehostete Web-Anwendung zur Verwaltung physischer Medien (Bücher, DVDs, 
 - **Sprachen:** App/UI Deutsch + Englisch; Code, Commits und ADRs auf Englisch; README auf Deutsch
 - **Lizenz:** EUPL-1.2
 - **Konfiguration:** `.env` (nicht committed; `.env.example` als Vorlage), Secrets nie im Image
+- **Laufzeit-Ressourcen:** keine unnötigen externen Ressourcen nachladen (keine Web-Fonts, CDNs, Analytics); System-Font-Stack und lokal gebündelte Assets
+- **Auth:** Single-Admin-Login (genau ein Admin), Passwort aus `.env`, zusätzlich Passkeys (WebAuthn)
+- **HTTPS/TLS:** TLS-Terminierung ausschließlich über Reverse Proxy; wird dokumentiert, nicht im Container implementiert
 - **Repo:** öffentlich, Entwicklung auf `main`, Releases über Version-Tags (SemVer)
 
-## 3. Vorgeschlagener Technik-Stack (vorläufig, per ADR zu bestätigen)
+## 3. Technik-Stack (Entscheidungen per ADR)
 
-| Bereich | Vorschlag | Begründung |
+| Bereich | Entscheidung/Vorschlag | Status & Begründung |
 |---|---|---|
-| Backend | Python + FastAPI | reifes Ökosystem für Scraping/APIs, gut auf ARM, schnelle Entwicklung |
-| Datenbank | SQLite (Datei im Volume) | einfach, kein extra Container, Backups trivial; Postgres bei Bedarf später |
-| ORM/Migrationen | SQLAlchemy + Alembic | Standard, ausgereift |
-| Frontend | TypeScript (z. B. SvelteKit oder React + Vite), i18n de/en | eine Codebasis für beide Sprachen, PWA-fähig |
-| Auslieferung | ein Container: FastAPI liefert API + gebautes Frontend aus | minimaler Betrieb auf dem Pi |
-| Preis-Abfragen | Adapter-Architektur, Hintergrundjobs, Cache/History | Plattformen unterscheiden sich stark, Scraper sind fragil |
-| CI/CD | GitHub Actions: Lint/Test, Multi-Arch-Buildx, Push nach ghcr | automatische Images, Rollback über Tags/Digests |
+| Backend | Python + FastAPI | **festgelegt** (ADR-0001): reifes Ökosystem für Scraping/APIs, gut auf ARM, schnelle Entwicklung |
+| Frontend | TypeScript + SvelteKit (statische SPA), i18n de/en | **festgelegt** (ADR-0003): kleine Bundles, wenig Boilerplate, PWA-fähig |
+| Preisplattformen | rebuy.de und momox.at (zunächst), je Plattform ein Adapter | **festgelegt** (ADR-0005): Adapter-Architektur, offizielle APIs bevorzugen, sonst Scraping im Rahmen von AGB/robots.txt |
+| Auth | Single-Admin: Passwort aus `.env` + Passkeys (WebAuthn) | **festgelegt** (ADR-0007): kein Multi-User, einfacher Betrieb |
+| HTTPS/TLS | nur über dokumentierten Reverse Proxy | **festgelegt** (ADR-0007): kein TLS im Container |
+| Datenbank | SQLite (Datei im Volume) | **festgelegt** (ADR-0002): einfach, kein extra Container, Backups trivial |
+| ORM/Migrationen | SQLAlchemy + Alembic | **festgelegt** (ADR-0002): Standard, Migrationen beim Start |
+| Auslieferung | ein Container: FastAPI liefert API + gebautes Frontend aus | **festgelegt** (ADR-0004/0006): minimaler Betrieb auf dem Pi |
+| Preis-Abfragen | manueller Check + Snapshots/History; Hintergrundjobs geplant | **teilweise umgesetzt** (ADR-0005): Plattformen unterscheiden sich stark, Scraper sind fragil |
+| CI/CD | GitHub Actions: Lint/Test, Multi-Arch-Buildx, Push nach ghcr | **festgelegt** (ADR-0004/0006): automatische Images, Rollback über Tags/Digests |
 
-Alternativen (z. B. Go als Backend für noch kleinere Images) werden in ADRs bewertet.
+Getroffene Entscheidungen stehen in `docs/adr/`; offene Punkte siehe Abschnitt 8.
 
 ## 4. Grobe Architektur
 
 - **Frontend (Browser/PWA):** Medienliste, Detailansicht, Suche/Filter, Preisvergleich, Einstellungen; UI-Sprache de/en.
-- **Backend (FastAPI):** REST-API, Auth, Business-Logik, Scheduler für Preis-Checks.
-- **Preis-Adapter:** je Plattform ein Modul (Suche nach ISBN/EAN/UPC/Titel, Preis-Snapshots); offizielle APIs bevorzugen, Rate-Limits und AGB beachten.
+- **Backend (FastAPI):** REST-API, Auth (Single-Admin, Passwort + Passkeys), Business-Logik, Scheduler für Preis-Checks.
+- **Preis-Adapter:** je Plattform ein Modul (zunächst rebuy.de, momox.at; Suche nach ISBN/EAN/UPC/Titel, Preis-Snapshots); offizielle APIs bevorzugen, Rate-Limits, AGB und robots.txt beachten.
 - **Datenhaltung:** SQLite + Cover-Bilder im Volume; Persistenz außerhalb des Containers (Bind-Mount/Volume).
-- **Betrieb:** Docker-Container mit Healthcheck und Restart-Policy; Konfiguration über `.env`; optional Reverse Proxy für HTTPS.
+- **Betrieb:** Docker-Container mit Healthcheck und Restart-Policy; Konfiguration über `.env`; HTTPS/TLS ausschließlich über dokumentierten Reverse Proxy (z. B. Caddy, nginx, Traefik; siehe `docs/reverse-proxy.md`), nicht im Container; keine externen Laufzeit-Ressourcen (Fonts/CDNs) im Frontend.
 
 ### Repository-Struktur (grob)
 
@@ -55,10 +61,11 @@ LICENSE
 
 ## 5. Grobes Datenmodell
 
-- `Item`: Typ (Buch, DVD, Blu-ray, CD, Spiel, …), Titel, Autor/Interpret, Verlag, Jahr, ISBN/EAN/UPC, Auflage/Format, Zustand (z. B. neu/gebraucht), Status (Besitz, Wunsch, verkauft, verliehen), Kaufpreis/-datum, Standort/Regal, Notizen, Tags, Cover
+- `Item`: Typ (Buch, DVD, Blu-ray, CD, Spiel, Manga, Karte, …), Titel, Autor:in/Interpret:in, Verlag, Jahr, ISBN/EAN/UPC, Auflage/Format, Zustand (z. B. neu/gebraucht), Status (Besitz, Wunsch, zu verkaufen, verkauft, verliehen, entsorgt), Herkunft (Freitext mit Vorschlägen), Eigentümer:in (Freitext mit Vorschlägen), Kaufpreis/-datum, Verkaufspreis/-datum/Käufer:in/Rechnungsnummer (bei verkauft), Standort/Regal, Notizen, Tags, Cover
 - `PriceSnapshot`: Item, Plattform, Preis, Währung, Zustand, URL, Zeitstempel, Verfügbarkeit
 - `Loan`: Item, Person, seit, zurück am
-- `Setting` / `User`: Konfiguration, optionaler Admin-Login
+- `Setting`: Konfiguration
+- `Passkey` (WebAuthn-Credential): Admin-Passkeys (Credential-ID, Public Key, Sign-Count, Name, Zeitstempel); Admin ist solo, Passwort liegt in `.env` (kein User-Management)
 
 ## 6. Installer `setup.sh`
 
@@ -74,33 +81,35 @@ Einzelnes Bash-Skript im Repo-Root, idempotent, mit klaren Unterbefehlen:
 
 ## 7. Roadmap / Meilensteine
 
-- **M0 – Repo-Grundlage (erledigt):** Git, Remote, `.gitignore`, EUPL-1.2, README, PLAN.md
-- **M1 – Grundgerüst:** Backend-/Frontend-Skeleton, Dockerfile (multi-arch), lokale Entwicklung, CI mit Lint/Tests, erster Push nach ghcr
-- **M2 – `setup.sh` MVP:** install/update/rollback/status/logs/uninstall inkl. Docker-Installation; Test auf x86_64 und Raspberry Pi
-- **M3 – Medienverwaltung:** Schema + Migrationen, CRUD, Suche/Filter, UI de/en, Cover-Upload, Import (CSV, manuell)
-- **M4 – Preisprüfung:** Adapter-Framework, erste Plattformen, manueller Preis-Check, Verlauf/Preisvergleich, geplante Checks, ToS-Hinweise
-- **M5 – Pi-Härtung & Betrieb:** arm64/armv7-Images, Backup/Restore, Autostart, Doku (Installation, Update, Reverse Proxy/HTTPS)
-- **M6 – Ausbau:** Barcode-Scan (Kamera/Handy), Verleih-Verwaltung, Wunschliste/Preisalarme, Statistiken, PWA, Export
+- **M0 – Repo-Grundlage (erledigt):** Git, Remote, `.gitignore`, EUPL-1.2, README, PLAN.md, ADRs 0001–0008
+- **M1 – Grundgerüst (erledigt, Entwurf):** Backend (FastAPI, SQLAlchemy/Alembic, SQLite), Frontend (SvelteKit SPA, de/en), Auth + Passkeys, Dockerfile (multi-arch), lokale Entwicklung, CI mit Lint/Tests, Push nach ghcr
+- **M2 – `setup.sh` MVP (auf arm64 mit Docker getestet):** install/update/rollback/status/logs/backup/restore/uninstall inkl. Docker-Installation; Test auf Raspberry Pi und echtem x86_64 noch offen
+- **M3 – Medienverwaltung (teilweise):** Schema + Migrationen, CRUD, Suche/Filter (Standardfilter blendet Verkauftes/Entsorgtes aus), Listenansicht mit Cover-Thumbnails, UI de/en (gendern), Medienarten Manga/Karte, Status „zu verkaufen“/„entsorgt“, Herkunft/Eigentümer:in mit Vorschlägen, Verkaufsfelder, ISBN-Kamera-Scan und automatischer Metadaten-Lookup (ISBN-basiert; Open Library, DNB, Google Books, MusicBrainz; ADR-0009), Cover-Upload und CSV-Import (ADR-0010, ADR-0011) erledigt
+- **M4 – Preisprüfung (teilweise):** Adapter-Framework, Adapter rebuy.de + momox.at, manueller Preis-Check, Verlauf/Preisvergleich erledigt; Prüfintervall in Tagen (mindestens 1 Tag, Standard 1, max. 30); geplante Checks, ToS-Hinweise und bessere Parser offen
+- **M5 – Pi-Härtung & Betrieb (teilweise):** Backup/Restore-Skripte, Reverse-Proxy-/HTTPS-Doku und GitHub-Actions-Build (amd64/arm64) vorbereitet; armv7-Images, Autostart und Test auf Raspberry Pi offen
+- **M6 – Ausbau:** Barcode-Scan (Kamera/Handy), Verleih-Verwaltung, Wunschliste/Preisalarme, Statistiken, PWA/Offline, Export
 
 ## 8. Offene Entscheidungen
 
-- Backend-Sprache final (Python vs. Go) → ADR
-- Frontend-Framework → ADR
-- Welche Preisplattformen zuerst? (z. B. eBay, Booklooker, rebuy, Momox, Medimops, ZVAB, Amazon, Discogs …) und welche davon per API
-- Auth: LAN-only ohne Login vs. einfacher Admin-Login
 - Ziel-Raspberry-Pi-Modell(e)/Architektur (arm64 vs. armv7)
-- HTTPS/TLS: nur Reverse Proxy dokumentieren oder integrieren?
+- Konkrete Anbindung von rebuy.de und momox.at (offizielle API falls verfügbar, sonst Scraping); aktuell blockt momox.at automatisierte Zugriffe (HTTP 403), rebuy.de liefert ohne JS meist keine Treffer
+- Umfang der geplanten Preis-Checks (Hintergrundjobs) und ToS-Hinweise in der UI; Prüfintervall ist auf Tage (mindestens 1, Standard 1, maximal 30) festgelegt
 
-## 9. Geplante ADRs (englisch, `docs/adr/`)
+Bereits entschieden (siehe ADRs): Backend Python + FastAPI, Frontend TypeScript + SvelteKit, SQLite + SQLAlchemy/Alembic, Preisplattformen rebuy.de und momox.at, Single-Admin-Auth mit Passwort aus `.env` und Passkeys, HTTPS/TLS nur per Reverse Proxy, Container-Registry/Versionierung, Backup/Restore, keine externen Laufzeit-Ressourcen (Fonts/CDNs).
 
-- 0001 Backend language & framework
-- 0002 Database
-- 0003 Frontend stack & i18n
-- 0004 Deployment, installer & rollback strategy
-- 0005 Price-check adapter architecture & legal constraints
-- 0006 Container image, registry & versioning
-- 0007 Auth & security model
-- 0008 Backup & restore
+## 9. ADRs (englisch, `docs/adr/`)
+
+- 0001 Backend language & framework – erledigt
+- 0002 Database – erledigt
+- 0003 Frontend stack & i18n – erledigt
+- 0004 Deployment, installer & rollback strategy – erledigt
+- 0005 Price-check adapter architecture & legal constraints – erledigt
+- 0006 Container image, registry & versioning – erledigt
+- 0007 Auth & security model – erledigt
+- 0008 Backup & restore – erledigt
+- 0009 ISBN camera scanning & metadata lookup – erledigt
+- 0010 Cover images & CSV import – erledigt
+- 0011 Origin, owner, sale fields, manga/disposed & archive filter – erledigt
 
 ## 10. Nicht-Ziele (vorerst)
 
