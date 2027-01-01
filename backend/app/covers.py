@@ -53,8 +53,8 @@ def content_type_for(filename: str) -> str:
     }.get(extension, "application/octet-stream")
 
 
-async def read_valid_cover(upload: UploadFile) -> tuple[bytes, str]:
-    data = await upload.read(MAX_COVER_BYTES + 1)
+def read_valid_cover(upload: UploadFile) -> tuple[bytes, str]:
+    data = upload.file.read(MAX_COVER_BYTES + 1)
     if len(data) > MAX_COVER_BYTES:
         raise CoverTooLargeError("Cover too large (max 5 MB)")
     extension = detect_image_extension(data)

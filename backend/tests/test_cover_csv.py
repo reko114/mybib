@@ -212,6 +212,33 @@ def test_csv_import_errors(client):
     assert response.status_code == 400
 
 
+def test_csv_template_and_malformed_prices(client):
+    login(client)
+    text = (
+        "\ufefftitle;autor:in;kaufpreis;verkaufspreis\n"
+        "Der Hobbit;J.R.R. Tolkien;1.234,56;1,234.56\n"
+        "Bad;;Infinity;\nShifted;Name;5;2;extra\n"
+    )
+    result = client.post(
+        "/api/items/import/csv", files={"file": ("books.csv", text)}, headers=CSRF
+    ).json()
+    assert [error["row"] for error in result["errors"]] == [3, 4]
+    (item,) = client.get("/api/items").json()
+    assert item["creator"] == "J.R.R. Tolkien"
+    assert item["purchase_price"] == item["sale_price"] == 1234.56
+
+
+def test_csv_unclosed_quote_rejects_entire_file(client):
+    login(client)
+    response = client.post(
+        "/api/items/import/csv",
+        files={"file": ("items.csv", 'title\nValid\n"Unclosed\n')},
+        headers=CSRF,
+    )
+    assert response.status_code == 400
+    assert client.get("/api/items").json() == []
+
+
 def test_csv_import_requires_login(client):
     response = client.post(
         "/api/items/import/csv",

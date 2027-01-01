@@ -59,6 +59,14 @@ class Item(Base):
     )
 
 
+class PriceAttempt(Base):
+    __tablename__ = "price_attempts"
+
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), primary_key=True)
+    platform: Mapped[str] = mapped_column(String(40), primary_key=True)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class PriceSnapshot(Base):
     __tablename__ = "price_snapshots"
 
@@ -68,6 +76,7 @@ class PriceSnapshot(Base):
     )
     platform: Mapped[str] = mapped_column(String(40), nullable=False)
     price: Mapped[float] = mapped_column(Float, nullable=False)
+    source: Mapped[str] = mapped_column(String(12), nullable=False, default="provider")
     currency: Mapped[str] = mapped_column(String(8), nullable=False, default="EUR")
     condition: Mapped[str] = mapped_column(String(80), nullable=False, default="")
     url: Mapped[str] = mapped_column(String(1000), nullable=False, default="")

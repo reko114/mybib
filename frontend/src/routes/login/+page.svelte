@@ -1,10 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { get } from 'svelte/store';
-  import { goto } from '$app/navigation';
   import { startAuthentication } from '@simplewebauthn/browser';
   import { api, ApiError } from '#lib/api';
-  import { authState, loadAuth } from '#lib/auth.svelte';
+  import { authState } from '#lib/auth.svelte';
   import { t } from '#lib/i18n';
   import type { AuthStatus, ChallengeResponse } from '#lib/types';
 
@@ -14,10 +12,6 @@
   let error = $state('');
   let busy = $state(false);
   let passkeyBusy = $state(false);
-
-  onMount(() => {
-    void loadAuth();
-  });
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -31,7 +25,6 @@
       });
       authState.authenticated = status.authenticated;
       authState.has_passkeys = status.has_passkeys;
-      await goto('/', { replaceState: true });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         error = tr('login.wrong');
@@ -62,7 +55,6 @@
       });
       authState.authenticated = status.authenticated;
       authState.has_passkeys = status.has_passkeys;
-      await goto('/', { replaceState: true });
     } catch (err) {
       error = err instanceof Error ? `${tr('common.error')} ${err.message}` : tr('common.error');
     } finally {

@@ -32,7 +32,7 @@ Selbst gehostete Web-Anwendung zur Verwaltung physischer Medien (Bücher, DVDs, 
 | Datenbank | SQLite (Datei im Volume) | **festgelegt** (ADR-0002): einfach, kein extra Container, Backups trivial |
 | ORM/Migrationen | SQLAlchemy + Alembic | **festgelegt** (ADR-0002): Standard, Migrationen beim Start |
 | Auslieferung | ein Container: FastAPI liefert API + gebautes Frontend aus | **festgelegt** (ADR-0004/0006): minimaler Betrieb auf dem Pi |
-| Preis-Abfragen | manueller Check + Snapshots/History; Hintergrundjobs geplant | **teilweise umgesetzt** (ADR-0005): Plattformen unterscheiden sich stark, Scraper sind fragil |
+| Preis-Abfragen | manueller Check, Hintergrundprüfung, manuelle Erfassung und Verlauf | **teilweise umgesetzt** (ADR-0005, ADR-0012): Live-Zugang eingeschränkt |
 | CI/CD | GitHub Actions: Lint/Test, Multi-Arch-Buildx, Push nach ghcr | **festgelegt** (ADR-0004/0006): automatische Images, Rollback über Tags/Digests |
 
 Getroffene Entscheidungen stehen in `docs/adr/`; offene Punkte siehe Abschnitt 8.
@@ -84,16 +84,15 @@ Einzelnes Bash-Skript im Repo-Root, idempotent, mit klaren Unterbefehlen:
 - **M0 – Repo-Grundlage (erledigt):** Git, Remote, `.gitignore`, EUPL-1.2, README, PLAN.md, ADRs 0001–0008
 - **M1 – Grundgerüst (erledigt, Entwurf):** Backend (FastAPI, SQLAlchemy/Alembic, SQLite), Frontend (SvelteKit SPA, de/en), Auth + Passkeys, Dockerfile (multi-arch), lokale Entwicklung, CI mit Lint/Tests, Push nach ghcr
 - **M2 – `setup.sh` MVP (auf arm64 mit Docker getestet):** install/update/rollback/status/logs/backup/restore/uninstall inkl. Docker-Installation; Test auf Raspberry Pi und echtem x86_64 noch offen
-- **M3 – Medienverwaltung (teilweise):** Schema + Migrationen, CRUD, Suche/Filter (Standardfilter blendet Verkauftes/Entsorgtes aus), Listenansicht mit Cover-Thumbnails, UI de/en (gendern), Medienarten Manga/Karte, Status „zu verkaufen“/„entsorgt“, Herkunft/Eigentümer:in mit Vorschlägen, Verkaufsfelder, ISBN-Kamera-Scan und automatischer Metadaten-Lookup (ISBN-basiert; Open Library, DNB, Google Books, MusicBrainz; ADR-0009), Cover-Upload und CSV-Import (ADR-0010, ADR-0011) erledigt
-- **M4 – Preisprüfung (teilweise):** Adapter-Framework, Adapter rebuy.de + momox.at, manueller Preis-Check, Verlauf/Preisvergleich erledigt; Prüfintervall in Tagen (mindestens 1 Tag, Standard 1, max. 30); geplante Checks, ToS-Hinweise und bessere Parser offen
+- **M3 – Medienverwaltung (teilweise):** Schema + Migrationen, CRUD, Suche/Filter (Standardfilter blendet Verkauftes/Entsorgtes aus), Listenansicht mit Cover-Thumbnails, UI de/en (gendern), Medienarten Manga/Karte, Status „zu verkaufen“/„entsorgt“, Herkunft/Eigentümer:in mit Vorschlägen, Verkaufsfelder, Barcode-Scan und automatische Metadatensuche (ISBN/EAN/UPC; Open Library, DNB, Google Books, MusicBrainz; ADR-0009, ADR-0013), Cover-Upload und CSV-Import (ADR-0010, ADR-0011) erledigt
+- **M4 – Preisprüfung (teilweise):** Manuelle Einträge, Preisverlauf, Einzelprüfung, Hintergrundprüfung für „Zu verkaufen“ mit Kennung, Plattformpausen und Nutzungshinweise umgesetzt. Intervall 1–30 Tage (Standard 3), maximal ein Medium alle 20 Minuten. Verifizierter Live-Zugang offen.
 - **M5 – Pi-Härtung & Betrieb (teilweise):** Backup/Restore-Skripte, Reverse-Proxy-/HTTPS-Doku und GitHub-Actions-Build (amd64/arm64) vorbereitet; armv7-Images, Autostart und Test auf Raspberry Pi offen
 - **M6 – Ausbau:** Barcode-Scan (Kamera/Handy), Verleih-Verwaltung, Wunschliste/Preisalarme, Statistiken, PWA/Offline, Export
 
 ## 8. Offene Entscheidungen
 
 - Ziel-Raspberry-Pi-Modell(e)/Architektur (arm64 vs. armv7)
-- Konkrete Anbindung von rebuy.de und momox.at (offizielle API falls verfügbar, sonst Scraping); aktuell blockt momox.at automatisierte Zugriffe (HTTP 403), rebuy.de liefert ohne JS meist keine Treffer
-- Umfang der geplanten Preis-Checks (Hintergrundjobs) und ToS-Hinweise in der UI; Prüfintervall ist auf Tage (mindestens 1, Standard 1, maximal 30) festgelegt
+- Freigegebener Zugang für Ankaufspreise von rebuy.de und momox.at: aktuell blockt momox.at automatisierte Zugriffe (HTTP 403), rebuy.de untersagt die Ankaufssuche in `robots.txt`.
 
 Bereits entschieden (siehe ADRs): Backend Python + FastAPI, Frontend TypeScript + SvelteKit, SQLite + SQLAlchemy/Alembic, Preisplattformen rebuy.de und momox.at, Single-Admin-Auth mit Passwort aus `.env` und Passkeys, HTTPS/TLS nur per Reverse Proxy, Container-Registry/Versionierung, Backup/Restore, keine externen Laufzeit-Ressourcen (Fonts/CDNs).
 
@@ -110,6 +109,8 @@ Bereits entschieden (siehe ADRs): Backend Python + FastAPI, Frontend TypeScript 
 - 0009 ISBN camera scanning & metadata lookup – erledigt
 - 0010 Cover images & CSV import – erledigt
 - 0011 Origin, owner, sale fields, manga/disposed & archive filter – erledigt
+- 0012 Scheduled buyback checks – umgesetzt, Anbieterzugang eingeschränkt
+- 0013 Automatic identifier lookup and form ownership – erledigt
 
 ## 10. Nicht-Ziele (vorerst)
 

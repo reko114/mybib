@@ -7,6 +7,8 @@
   import { lang, setLang, t } from '#lib/i18n';
 
   let { children } = $props();
+  let loggingOut = $state(false);
+  let logoutFailed = $state(false);
 
   onMount(() => {
     void loadAuth();
@@ -23,8 +25,15 @@
   });
 
   async function handleLogout() {
-    await logout();
-    await goto('/login', { replaceState: true });
+    loggingOut = true;
+    logoutFailed = false;
+    try {
+      await logout();
+    } catch {
+      logoutFailed = true;
+    } finally {
+      loggingOut = false;
+    }
   }
 
   const path = $derived(page.url.pathname);
@@ -71,7 +80,7 @@
         >
       </div>
       {#if authState.authenticated}
-        <button class="btn btn-ghost btn-sm" type="button" onclick={handleLogout}>
+        <button class="btn btn-ghost btn-sm" type="button" disabled={loggingOut} onclick={handleLogout}>
           {$t('nav.logout')}
         </button>
       {/if}
@@ -80,7 +89,10 @@
 </header>
 
 <main class="container">
-  {#if authState.loaded}
+  {#if logoutFailed}
+    <div class="banner banner-error" role="alert">{$t('error.logout')}</div>
+  {/if}
+  {#if authState.loaded && (authState.authenticated || path === '/login')}
     {@render children()}
   {:else}
     <div class="empty-state">

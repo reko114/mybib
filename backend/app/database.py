@@ -28,6 +28,8 @@ def make_engine(settings: Settings) -> Engine:
 
     @event.listens_for(engine, "connect")
     def _enable_foreign_keys(dbapi_connection, _connection_record):  # type: ignore[no-untyped-def]
+        # SQLite's built-in lower() only handles ASCII.
+        dbapi_connection.create_function("casefold", 1, str.casefold, deterministic=True)
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()

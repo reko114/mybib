@@ -15,7 +15,9 @@
   let passkeyError = $state('');
 
   let enabledPlatforms = $state<Platform[]>([]);
-  let interval = $state(60);
+  let pausedUntil = $state<Record<string, string>>({});
+  let interval = $state<number>();
+  let loaded = $state(false);
   let saving = $state(false);
 
   let passkeys = $state<Passkey[]>([]);
@@ -28,10 +30,14 @@
     loading = true;
     error = '';
     try {
-      const settings = await api<AppSettings>('/settings');
+      const [settings, keys] = await Promise.all([
+        api<AppSettings>('/settings'), api<Passkey[]>('/auth/passkeys')
+      ]);
       enabledPlatforms = [...settings.enabled_platforms];
       interval = Math.min(30, Math.max(1, settings.price_check_interval_days));
-      passkeys = await api<Passkey[]>('/auth/passkeys');
+      passkeys = keys;
+      pausedUntil = settings.price_paused_until;
+      loaded = true;
     } catch (err) {
       error = err instanceof Error ? err.message : tr('common.error');
     } finally {
@@ -49,7 +55,9 @@
     }
   }
 
-  async function saveSettings() {
+  async function saveSettings(event: SubmitEvent) {
+    event.preventDefault();
+    if (saving || !loaded) return;
     saving = true;
     error = '';
     message = '';
@@ -63,6 +71,7 @@
       });
       enabledPlatforms = [...settings.enabled_platforms];
       interval = Math.min(30, Math.max(1, settings.price_check_interval_days));
+      pausedUntil = settings.price_paused_until;
       message = tr('settings.saved');
     } catch (err) {
       error = err instanceof Error ? err.message : tr('common.error');
@@ -146,9 +155,11 @@
     <span class="spinner" aria-hidden="true"></span>
     <p style="margin-top: 0.5rem;">{$t('common.loading')}</p>
   </div>
+{:else if !loaded}
+  <button class="btn" type="button" onclick={load}>{$t('common.retry')}</button>
 {:else}
   <div class="settings-grid">
-    <section class="card card-pad">
+    <form class="card card-pad" onsubmit={saveSettings}>
       <div class="section-head"><h2>{$t('settings.platforms')}</h2></div>
       <p class="field-hint">{$t('settings.platformsHint')}</p>
       <div style="margin-top: 0.6rem;">
@@ -157,13 +168,20 @@
             <input
               type="checkbox"
               checked={enabledPlatforms.includes(platform)}
+              disabled={saving}
               onchange={() => togglePlatform(platform)}
             />
-            <span>{tr(`platform.${platform}`)}</span>
+            <span>{$t(`platform.${platform}`)}</span>
+            {#if pausedUntil[platform] && enabledPlatforms.includes(platform)}
+              <span class="field-hint">{$t('settings.paused', {
+                time: formatDateTime(pausedUntil[platform], localeFor($lang))
+              })}</span>
+            {/if}
           </label>
         {/each}
       </div>
 
+      <p class="field-hint">{$t('settings.pricePolicy')}</p>
       <div class="field" style="margin-top: 1rem;">
         <label for="interval">{$t('settings.interval')}</label>
         <input
@@ -172,18 +190,20 @@
           type="number"
           min="1"
           max="30"
+          required
+          disabled={saving}
           bind:value={interval}
         />
         <span class="field-hint">{$t('settings.intervalHint')}</span>
       </div>
 
       <div class="actions" style="margin-top: 1rem;">
-        <button class="btn btn-primary" type="button" onclick={saveSettings} disabled={saving}>
+        <button class="btn btn-primary" type="submit" disabled={saving}>
           {#if saving}<span class="spinner" aria-hidden="true"></span>{/if}
           {$t('settings.save')}
         </button>
       </div>
-    </section>
+    </form>
 
     <section class="card card-pad">
       <div class="section-head"><h2>{$t('settings.passkeys')}</h2></div>

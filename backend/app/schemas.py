@@ -50,11 +50,17 @@ class ItemRead(ItemBase):
     updated_at: datetime
 
 
+class ManualPrice(BaseModel):
+    platform: Platform
+    price: float = Field(gt=0, le=9999.99, multiple_of=0.01, allow_inf_nan=False)
+
+
 class PriceSnapshotRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     item_id: int
+    source: Literal["legacy", "provider", "manual"]
     platform: str
     price: float
     currency: str
@@ -123,6 +129,7 @@ class PasskeyRead(BaseModel):
 class AppSettingsRead(BaseModel):
     enabled_platforms: list[str]
     price_check_interval_days: int
+    price_paused_until: dict[str, datetime]
 
 
 class AppSettingsUpdate(BaseModel):

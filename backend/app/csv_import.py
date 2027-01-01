@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 from datetime import date, datetime
 from typing import Any
@@ -21,6 +22,9 @@ HEADER_ALIASES = {
     "art": "media_type",
     "creator": "creator",
     "autor": "creator",
+    "autor_in": "creator",
+    "autorin": "creator",
+    "interpret_in": "creator",
     "interpret": "creator",
     "author": "creator",
     "artist": "creator",
@@ -163,14 +167,21 @@ def parse_price(value: str) -> float:
     if not text:
         raise ValueError("Invalid purchase_price")
     if "," in text and "." in text:
-        # e.g. 1.234,56 -> 1234.56
-        text = text.replace(".", "").replace(",", ".")
+        if re.fullmatch(r"\d{1,3}(?:\.\d{3})+,\d+", text):
+            text = text.replace(".", "").replace(",", ".")
+        elif re.fullmatch(r"\d{1,3}(?:,\d{3})+\.\d+", text):
+            text = text.replace(",", "")
+        else:
+            raise ValueError("Invalid price")
     else:
         text = text.replace(",", ".")
     try:
-        return float(text)
+        price = float(text)
     except ValueError as exc:
-        raise ValueError("Invalid purchase_price") from exc
+        raise ValueError("Invalid price") from exc
+    if not math.isfinite(price):
+        raise ValueError("Invalid price")
+    return price
 
 
 def parse_date(value: str) -> date:
@@ -255,6 +266,13 @@ def build_payload(data: dict[str, str]) -> ItemCreate:
 
 
 def parse_csv_import(text: str) -> tuple[list[ItemCreate], list[dict[str, Any]]]:
+    try:
+        return _parse_rows(text)
+    except csv.Error as exc:
+        raise ValueError(f"Invalid CSV: {exc}") from exc
+
+
+def _parse_rows(text: str) -> tuple[list[ItemCreate], list[dict[str, Any]]]:
     if not text.strip():
         raise ValueError("CSV file is empty")
 
@@ -264,7 +282,7 @@ def parse_csv_import(text: str) -> tuple[list[ItemCreate], list[dict[str, Any]]]
     if delimiter_counts[delimiter] == 0:
         delimiter = ","
 
-    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter, strict=True)
     if not reader.fieldnames:
         raise ValueError("CSV file has no header row")
 
@@ -281,6 +299,9 @@ def parse_csv_import(text: str) -> tuple[list[ItemCreate], list[dict[str, Any]]]
     items: list[ItemCreate] = []
     errors: list[dict[str, Any]] = []
     for row_number, raw_row in enumerate(reader, start=2):
+        if None in raw_row:
+            errors.append({"row": row_number, "message": "Too many columns"})
+            continue
         if not any((value or "").strip() for value in raw_row.values() if isinstance(value, str)):
             continue
         data: dict[str, str] = {}

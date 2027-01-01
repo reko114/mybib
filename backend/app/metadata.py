@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -22,37 +23,26 @@ class MetadataResult:
     source: str = ""
 
 
+class MetadataUnavailable(Exception):
+    """No provider returned a usable response."""
+
+
 def normalize_isbn(value: str) -> str:
-    """Validate an ISBN-10/ISBN-13 (EAN-13) and return it as ISBN-13."""
-    cleaned = re.sub(r"[^0-9Xx]", "", value or "").upper()
+    """Convert ISBN-10 to ISBN-13; preserve valid EAN and UPC-A codes."""
+    cleaned = re.sub(r"[\s-]", "", value).upper()
+    if not re.fullmatch(r"[0-9]{9}[0-9X]|[0-9]{8}|[0-9]{12,13}", cleaned):
+        raise ValueError("Invalid ISBN/EAN/UPC")
     if len(cleaned) == 10:
-        total = 0
-        for index, char in enumerate(cleaned):
-            if char == "X" and index == 9:
-                digit = 10
-            elif char.isdigit():
-                digit = int(char)
-            else:
-                raise ValueError("Invalid ISBN-10")
-            total += (10 - index) * digit
+        total = sum((10 - i) * (10 if c == "X" else int(c)) for i, c in enumerate(cleaned))
         if total % 11 != 0:
             raise ValueError("Invalid ISBN-10 checksum")
         base = "978" + cleaned[:9]
-    elif len(cleaned) == 13:
-        if not cleaned.isdigit():
-            raise ValueError("Invalid ISBN-13")
-        base = cleaned[:12]
-        total13 = sum(
-            int(char) * (1 if index % 2 == 0 else 3) for index, char in enumerate(cleaned)
-        )
-        if total13 % 10 != 0:
-            raise ValueError("Invalid ISBN-13 checksum")
-        return cleaned
     else:
-        raise ValueError("ISBN/EAN must have 10 or 13 digits")
-
-    total = sum(int(char) * (1 if index % 2 == 0 else 3) for index, char in enumerate(base))
-    check = (10 - total % 10) % 10
+        base = cleaned[:-1]
+    total = sum(int(c) * (3 if i % 2 == 0 else 1) for i, c in enumerate(reversed(base)))
+    check = -total % 10
+    if len(cleaned) != 10 and check != int(cleaned[-1]):
+        raise ValueError("Invalid barcode checksum")
     return f"{base}{check}"
 
 
@@ -100,12 +90,19 @@ def _parse_open_library(isbn13: str, data: dict[str, Any]) -> MetadataResult | N
 
 
 def _parse_google_books(isbn13: str, data: dict[str, Any]) -> MetadataResult | None:
-    items = data.get("items") or []
-    if not items or not isinstance(items[0], dict):
-        return None
-    info = items[0].get("volumeInfo") or {}
-    title = str(info.get("title") or "").strip()
-    if not title:
+    for item in data.get("items") or []:
+        info = item.get("volumeInfo") if isinstance(item, dict) else None
+        if not isinstance(info, dict):
+            continue
+        title = str(info.get("title") or "").strip()
+        codes = [
+            code.get("identifier")
+            for code in info.get("industryIdentifiers") or []
+            if isinstance(code, dict) and code.get("type") in ("ISBN_10", "ISBN_13")
+        ]
+        if title and (not codes or any(_matches_isbn(code, isbn13) for code in codes)):
+            break
+    else:
         return None
     subtitle = str(info.get("subtitle") or "").strip()
     if subtitle:
@@ -121,11 +118,20 @@ def _parse_google_books(isbn13: str, data: dict[str, Any]) -> MetadataResult | N
     )
 
 
+def _matches_isbn(code: Any, isbn13: str) -> bool:
+    try:
+        return isinstance(code, str) and normalize_isbn(code) == isbn13
+    except ValueError:
+        return False
+
+
 def _parse_musicbrainz(isbn13: str, data: dict[str, Any]) -> MetadataResult | None:
     releases = data.get("releases") or []
     if not releases or not isinstance(releases[0], dict):
         return None
     release = releases[0]
+    if release.get("barcode") and str(release["barcode"]).zfill(13) != isbn13.zfill(13):
+        return None
     title = str(release.get("title") or "").strip()
     if not title:
         return None
@@ -151,21 +157,15 @@ def _parse_musicbrainz(isbn13: str, data: dict[str, Any]) -> MetadataResult | No
 
 def _parse_dnb(isbn13: str, xml_text: str) -> MetadataResult | None:
     """Parse a Deutsche Nationalbibliothek SRU OAI-DC response."""
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        return None
+    root = ET.fromstring(xml_text)
     ns = {
         "srw": "http://www.loc.gov/zing/srw/",
         "dc": "http://purl.org/dc/elements/1.1/",
     }
     count_text = root.findtext("srw:numberOfRecords", namespaces=ns)
     if count_text is None:
-        return None
-    try:
-        if int(count_text.strip()) == 0:
-            return None
-    except ValueError:
+        raise ValueError("Missing SRU result count")
+    if int(count_text.strip()) == 0:
         return None
 
     titles = [
@@ -180,10 +180,13 @@ def _parse_dnb(isbn13: str, xml_text: str) -> MetadataResult | None:
         return None
 
     creators: list[str] = []
+    authors: list[str] = []
     for element in root.findall(".//dc:creator", ns):
         name = re.sub(r"\s*\[[^\]]*\]", "", (element.text or "").strip()).strip()
         if name:
             creators.append(name)
+            if "[Verfasser" in (element.text or ""):
+                authors.append(name)
 
     publishers = [
         (element.text or "").strip()
@@ -203,7 +206,7 @@ def _parse_dnb(isbn13: str, xml_text: str) -> MetadataResult | None:
         identifier=isbn13,
         media_type="book",
         title=title,
-        creator=", ".join(creators),
+        creator=", ".join(authors or creators),
         publisher=publisher,
         year=year,
         source="DNB",
@@ -222,8 +225,7 @@ async def _lookup_dnb(isbn13: str, client: httpx.AsyncClient) -> MetadataResult 
         },
         headers={"User-Agent": USER_AGENT},
     )
-    if response.status_code != 200:
-        return None
+    response.raise_for_status()
     return _parse_dnb(isbn13, response.text)
 
 
@@ -233,8 +235,7 @@ async def _lookup_open_library(isbn13: str, client: httpx.AsyncClient) -> Metada
         params={"bibkeys": f"ISBN:{isbn13}", "format": "json", "jscmd": "data"},
         headers={"User-Agent": USER_AGENT},
     )
-    if response.status_code != 200:
-        return None
+    response.raise_for_status()
     return _parse_open_library(isbn13, response.json())
 
 
@@ -244,8 +245,7 @@ async def _lookup_google_books(isbn13: str, client: httpx.AsyncClient) -> Metada
         params={"q": f"isbn:{isbn13}"},
         headers={"User-Agent": USER_AGENT},
     )
-    if response.status_code != 200:
-        return None
+    response.raise_for_status()
     return _parse_google_books(isbn13, response.json())
 
 
@@ -255,24 +255,33 @@ async def _lookup_musicbrainz(isbn13: str, client: httpx.AsyncClient) -> Metadat
         params={"query": f"barcode:{isbn13}", "fmt": "json", "limit": 1},
         headers={"User-Agent": USER_AGENT},
     )
-    if response.status_code != 200:
-        return None
+    response.raise_for_status()
     return _parse_musicbrainz(isbn13, response.json())
 
 
 async def lookup_isbn(isbn13: str, client: httpx.AsyncClient) -> MetadataResult | None:
     """Best-effort metadata lookup. Sources fail soft and are tried in order."""
-    sources = (
-        _lookup_open_library,
-        _lookup_dnb,
-        _lookup_google_books,
-        _lookup_musicbrainz,
-    )
+    sources = [_lookup_musicbrainz]
+    if len(isbn13) == 13 and isbn13.startswith(("978", "979")):
+        sources = [_lookup_open_library, _lookup_dnb, _lookup_google_books, *sources]
+    responded = False
     for source in sources:
         try:
-            result = await source(isbn13, client)
-        except Exception:  # noqa: BLE001, S112 - never break adding items
+            async with asyncio.timeout(8):
+                result = await source(isbn13, client)
+        except (
+            httpx.HTTPError,
+            TimeoutError,
+            ET.ParseError,
+            ValueError,
+            TypeError,
+            LookupError,
+            AttributeError,
+        ):
             continue
+        responded = True
         if result is not None:
             return result
+    if not responded:
+        raise MetadataUnavailable
     return None

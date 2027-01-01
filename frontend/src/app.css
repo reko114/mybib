@@ -57,6 +57,7 @@ body {
 
 body {
   min-height: 100vh;
+  overflow-wrap: anywhere;
   background:
     radial-gradient(1100px 500px at 85% -10%, var(--bg-accent), transparent 60%),
     var(--bg);
@@ -274,7 +275,8 @@ textarea {
   transform: translateY(1px);
 }
 
-.btn:disabled {
+.btn:disabled,
+.cover-controls:has(input:disabled) label {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -382,40 +384,6 @@ textarea {
   grid-column: 1 / -1;
 }
 
-.item-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
-  gap: 1rem;
-}
-
-.item-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
-  padding: 1.1rem;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
-  color: var(--text);
-  transition:
-    border-color 0.15s ease,
-    transform 0.15s ease;
-}
-
-.item-card:hover {
-  border-color: var(--accent);
-  transform: translateY(-2px);
-  text-decoration: none;
-}
-
-.item-card-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.5rem;
-}
-
 .item-title {
   font-weight: 750;
   font-size: 1.05rem;
@@ -425,15 +393,6 @@ textarea {
 .item-sub {
   color: var(--muted);
   font-size: 0.9rem;
-}
-
-.item-meta {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-  margin-top: auto;
-  font-size: 0.8rem;
-  color: var(--muted);
 }
 
 .badge {
@@ -574,6 +533,7 @@ textarea {
 }
 
 .stack {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
@@ -595,6 +555,22 @@ textarea {
 .meta-list dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.check-results {
+  margin-bottom: 1.25rem;
+}
+
+.manual-price {
+  margin-top: 1rem;
+  font-size: 0.9rem;
+}
+
+.manual-price summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 650;
+  margin-bottom: 0.75rem;
 }
 
 .price-platform-grid {
@@ -812,7 +788,7 @@ textarea {
 .item-list-head,
 .item-row {
   display: grid;
-  grid-template-columns: 110px minmax(0, 2fr) minmax(0, 1.1fr) 140px minmax(0, 1fr);
+  grid-template-columns: 44px 100px minmax(0, 2fr) minmax(0, 1.1fr) 130px minmax(0, 1fr);
   gap: 0.85rem;
   align-items: center;
   padding: 0.7rem 1rem;
@@ -915,13 +891,17 @@ textarea {
   }
 
   .item-row {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas:
-      'type status'
-      'main main'
-      'id loc';
+      'cover type status'
+      'main main main'
+      'id id loc';
     gap: 0.35rem 0.75rem;
     padding: 0.85rem 0.9rem;
+  }
+
+  .item-row-cover {
+    grid-area: cover;
   }
 
   .item-row-type {
@@ -945,12 +925,6 @@ textarea {
     grid-area: loc;
     text-align: right;
   }
-}
-
-/* Cover images & list with cover column */
-.item-list-head,
-.item-row {
-  grid-template-columns: 44px 100px minmax(0, 2fr) minmax(0, 1.1fr) 130px minmax(0, 1fr);
 }
 
 .item-row-cover {
@@ -1013,40 +987,9 @@ textarea {
   border: 0;
 }
 
-@media (max-width: 760px) {
-  .item-row {
-    grid-template-columns: auto auto 1fr;
-    grid-template-areas:
-      'cover type status'
-      'main main main'
-      'id id loc';
-  }
-
-  .item-row-cover {
-    grid-area: cover;
-  }
-
-  .item-row-type {
-    grid-area: type;
-  }
-
-  .item-row-status {
-    grid-area: status;
-    justify-self: end;
-  }
-
-  .item-row-main {
-    grid-area: main;
-  }
-
-  .item-row-id {
-    grid-area: id;
-  }
-
-  .item-row-loc {
-    grid-area: loc;
-    text-align: right;
-  }
+.cover-controls:has(input:focus-visible) label {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 
 .badge-disposed {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 
 import httpx
 from fastapi import FastAPI, Request
@@ -11,6 +12,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from .config import Settings
 from .database import make_engine, make_sessionmaker
 from .migrations import run_migrations
+from .prices import schedule_prices
 from .routers import app_settings, auth, items, metadata
 
 APP_VERSION = "0.1.0"
@@ -44,9 +46,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.engine = engine
         app.state.SessionLocal = make_sessionmaker(engine)
         app.state.http_client_factory = lambda timeout: httpx.AsyncClient(timeout=timeout)
+        app.state.price_lock = asyncio.Lock()
+        worker = asyncio.create_task(schedule_prices(app.state))
         try:
             yield
         finally:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
             engine.dispose()
 
     app = FastAPI(title="mybib", version=APP_VERSION, lifespan=lifespan)

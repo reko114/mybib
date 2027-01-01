@@ -4,6 +4,7 @@
   import type { IScannerControls } from '@zxing/browser';
   import type { DecodeHintType } from '@zxing/library';
   import { t } from './i18n';
+  import { expandUpcE } from './barcode';
 
   let { onDetected }: { onDetected: (value: string) => void } = $props();
   const tr = (key: string) => get(t)(key);
@@ -12,14 +13,15 @@
   let scanning = $state(false);
   let error = $state('');
   let controls: IScannerControls | null = null;
-  let handled = false;
+  let session = $state(0);
 
   function cleanup() {
+    session++;
     if (controls) {
       controls.stop();
       controls = null;
     }
-    if (videoEl && videoEl.srcObject instanceof MediaStream) {
+    if (videoEl?.srcObject && videoEl.srcObject instanceof MediaStream) {
       videoEl.srcObject.getTracks().forEach((track) => track.stop());
       videoEl.srcObject = null;
     }
@@ -42,8 +44,9 @@
     }
 
     scanning = true;
-    handled = false;
+    const current = ++session;
     await tick();
+    if (current !== session) return;
     if (!videoEl) {
       scanning = false;
       return;
@@ -54,6 +57,7 @@
         import('@zxing/browser'),
         import('@zxing/library')
       ]);
+      if (current !== session) return;
       const hints = new Map<DecodeHintType, unknown>();
       hints.set(DecodeHintType.POSSIBLE_FORMATS, [
         BarcodeFormat.EAN_13,
@@ -62,26 +66,32 @@
         BarcodeFormat.UPC_E
       ]);
       const reader = new BrowserMultiFormatReader(hints);
-      const started = await reader.decodeFromConstraints(
-        { video: { facingMode: { ideal: 'environment' } }, audio: false },
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } }, audio: false
+      });
+      if (current !== session) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const started = await reader.decodeFromStream(
+        stream,
         videoEl,
         (result, _error, ctrl) => {
-          if (result && !handled) {
-            handled = true;
-            ctrl.stop();
-            scanning = false;
-            controls = null;
-            const value = result.getText().replace(/[^0-9Xx]/g, '').toUpperCase();
-            onDetected(value || result.getText());
+          if (result && current === session) {
+            controls = ctrl;
+            stop();
+            const value = result.getText();
+            onDetected(result.getBarcodeFormat() === BarcodeFormat.UPC_E ? expandUpcE(value) : value);
           }
         }
       );
-      if (scanning) {
+      if (current === session) {
         controls = started;
       } else {
         started.stop();
       }
     } catch (err) {
+      if (current !== session) return;
       cleanup();
       scanning = false;
       const name = err instanceof Error ? err.name : '';
@@ -109,8 +119,10 @@
   {/if}
 
   <div class={scanning ? 'scanner-video-wrap active' : 'scanner-video-wrap'}>
-    <!-- svelte-ignore a11y_media_has_caption -->
-    <video bind:this={videoEl} class="scanner-video" playsinline muted></video>
+    {#key session}
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video bind:this={videoEl} class="scanner-video" playsinline muted></video>
+    {/key}
     {#if scanning}<div class="scanner-frame" aria-hidden="true"></div>{/if}
   </div>
 

@@ -49,7 +49,7 @@ def test_settings_defaults_and_update(client):
     login(client)
     data = client.get("/api/settings").json()
     assert data["enabled_platforms"] == ["rebuy", "momox"]
-    assert data["price_check_interval_days"] == 1
+    assert data["price_check_interval_days"] == 3
 
     too_short = client.put(
         "/api/settings",
@@ -177,6 +177,23 @@ def test_price_check_stores_offers_and_fails_soft(client, monkeypatch):
     assert len(prices) == 1
     assert prices[0]["platform"] == "rebuy"
     assert prices[0]["price"] == 7.5
+    assert prices[0]["source"] == "provider"
+    assert set(client.get("/api/settings").json()["price_paused_until"]) == {"rebuy", "momox"}
+
+
+def test_manual_price_is_labelled_and_does_not_trigger_requests(client):
+    login(client)
+    item = _create_item(client)
+    path = f"/api/items/{item['id']}/prices"
+    for amount in [0, -1, 1.234]:
+        invalid = client.post(path, json={"platform": "momox", "price": amount}, headers=CSRF)
+        assert invalid.status_code == 422
+    response = client.post(path, json={"platform": "momox", "price": 1.23}, headers=CSRF)
+    assert response.status_code == 201
+    (price,) = client.get(path).json()
+    assert price["price"] == 1.23 and price["source"] == "manual"
+    assert price["currency"] == "EUR" and price["platform"] == "momox"
+    assert client.get("/api/settings").json()["price_paused_until"] == {}
 
 
 def test_price_check_no_results(client, monkeypatch):

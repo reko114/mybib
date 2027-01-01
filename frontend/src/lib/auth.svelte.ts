@@ -1,4 +1,4 @@
-import { api } from './api';
+import { api, ApiError } from './api';
 import type { AuthStatus } from './types';
 
 export const authState = $state<{
@@ -29,8 +29,8 @@ export async function loadAuth(): Promise<void> {
 export async function logout(): Promise<void> {
   try {
     await api('/auth/logout', { method: 'POST' });
-  } catch {
-    // session might already be gone; ignore
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 401)) throw err;
   }
   authState.authenticated = false;
 }

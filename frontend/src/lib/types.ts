@@ -32,6 +32,7 @@ export interface Item {
 export type ItemInput = Omit<Item, 'id' | 'cover_url' | 'created_at' | 'updated_at'>;
 
 export interface PriceSnapshot {
+  source: 'legacy' | 'manual' | 'provider';
   id: number;
   item_id: number;
   platform: Platform | string;
@@ -85,6 +86,7 @@ export interface ChallengeResponse {
 export interface AppSettings {
   enabled_platforms: Platform[];
   price_check_interval_days: number;
+  price_paused_until: Record<string, string>;
 }
 
 export interface CsvImportError {

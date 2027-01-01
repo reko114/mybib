@@ -1,6 +1,6 @@
 # mybib
 
-Selbst gehostete Web-Anwendung zur Verwaltung von Büchern, DVDs, Blu-rays, CDs, Spielen und ähnlichen Medien – inklusive Prüfung von Verkaufspreisen auf rebuy.de und momox.at. Läuft im Docker-Container und später auch auf einem Raspberry Pi.
+Selbst gehostete Web-Anwendung zur Verwaltung von Büchern, DVDs, Blu-rays, CDs, Spielen und ähnlichen Medien mit Preisverlauf für Ankaufspreise. Läuft im Docker-Container und später auch auf einem Raspberry Pi.
 
 - Projektplan & Roadmap: [PLAN.md](PLAN.md)
 - Architekturentscheidungen (ADRs): [docs/adr/](docs/adr/)
@@ -13,11 +13,19 @@ Selbst gehostete Web-Anwendung zur Verwaltung von Büchern, DVDs, Blu-rays, CDs,
 - **Zusatzfelder:** Herkunft und Eigentümer:in als Freitext mit Vorschlägen aus bestehenden Werten (z. B. Rebuy, Carina); bei Status „Verkauft“ erscheinen Verkaufspreis, Verkaufsdatum, Käufer:in und Rechnungsnummer
 - **Covers & CSV-Import:** Cover-Upload/Ersetzen/Entfernen auf der Detailseite (JPEG/PNG/WebP/GIF, max. 5 MB, lokal unter `data/covers/`); CSV-Import mit deutschem/englischem Spalten- und Wertemapping (`;` oder `,`) inkl. der neuen Felder, Fehlerliste je Zeile und Vorlagen-Download
 - **Barrierefreie/gendernde Sprache:** deutsche Oberfläche nutzt Autor:in, Eigentümer:in, Käufer:in u. a.
-- **Schnell erfassen:** ISBN/EAN per Kamera scannen (ZXing, lokal gebündelt und nur bei Bedarf geladen) und Metadaten automatisch suchen (Open Library, DNB, Google Books, MusicBrainz; ISBN-10/13-Prüfung); manuelle Eingabe bleibt möglich
-- **Preisprüfung:** Adapter für rebuy.de und momox.at, manueller Preis-Check, Preis-Snapshots und Verlauf; Prüfintervall in **Tagen** (mindestens 1 Tag, Standard 1, maximal 30); fehlerhafte/blockierte Plattformen beeinträchtigen die App nicht
+- **Schnell erfassen:** Nach dem Scan, mit Enter oder beim Verlassen des geänderten ISBN/EAN/UPC-Felds sucht mybib nach Metadaten. Die Suche ergänzt leere Felder und behält eigene Angaben bei. Beim Öffnen eines vorhandenen Mediums wird keine Suche ausgelöst.
+- **Ankaufspreise:** Manuelle Einträge, Preisverlauf und langsame Hintergrundprüfung für rebuy.de und momox.at. **Beide Anbieter schränken automatische Abfragen derzeit ein.**
 - **Auth:** Solo-Admin-Login mit Passwort aus `.env`, WebAuthn-Passkeys (registrieren unter Einstellungen, Login mit Passkey)
 - **UI:** Deutsch/Englisch, helles/dunkles Farbschema, mobile-first; **keine externen Laufzeit-Ressourcen** (System-Fonts, keine CDNs/Fonts aus dem Internet); „Medium hinzufügen“ blendet die bestehende Liste aus
 - **Betrieb:** Docker-Image (amd64 + arm64), `setup.sh` (install/update/rollback/status/logs/backup/restore/uninstall)
+
+## Ankaufspreise prüfen
+
+1. Setze den Status auf **Zu verkaufen** und trage eine ISBN, EAN oder UPC ein. Die Hintergrundprüfung wählt nur solche Medien aus. Sie prüft das Format der Kennung (8, 10, 12 oder 13 Stellen), die Metadatensuche zusätzlich die Prüfziffer.
+2. Unter **Einstellungen → Preisplattformen** wählst du die Anbieter und das Intervall (1–30 Tage, Standard 3). Ohne gespeicherte Auswahl sind beide Anbieter aktiv. Deaktiviere beide, um Preisabfragen zu stoppen. Beachte die Nutzungsbedingungen der Anbieter. Manuell gestartete Prüfungen können bei fehlender Kennung Titel und Autor:in übertragen.
+3. Bei laufendem Server beginnt frühestens alle 20 Minuten eine Prüfung für ein Medium. Bei erreichbaren Anbietern dauert der erste Durchlauf für 50 Medien rund 17 Stunden. Das Intervall gilt pro Medium und Plattform ab dem letzten Versuch. Pausen gelten für die gesamte Plattform und bleiben wie die Prüfzeitpunkte über Neustarts erhalten. Betreibe nur einen Uvicorn-Prozess.
+4. **Aktuelle Einschränkung:** rebuy.de untersagt die Ankaufssuche in `robots.txt`, momox.at antwortete beim Test mit HTTP 403. mybib respektiert diese Sperren und pausiert den jeweiligen Anbieter mindestens 24 Stunden. Den frühesten nächsten Versuch siehst du in den Einstellungen. Bei einer Sperre entstehen keine Preiseinträge.
+5. Auf der Detailseite kannst du über **Ankaufspreis manuell eintragen** den Anbieter öffnen und ein abgelesenes Angebot in Euro erfassen. Dieser Eintrag ist als manuell gekennzeichnet und ändert den Prüfzeitplan nicht. Alte Einträge aus der früheren Shop-Suche bleiben als unbestätigter Altbestand im Verlauf und werden aus der Übersicht der letzten Ankaufspreise ausgeblendet.
 
 ## Lokale Entwicklung
 
@@ -105,9 +113,9 @@ TLS wird nicht im Container beendet. Es wird ausschließlich der Betrieb hinter 
 
 ## Bekannte Grenzen des Entwurfs
 
-- Preis-Adapter sind Best-Effort-Scraper: rebuy.de liefert ohne JS aktuell meist keine Treffer, momox.at blockt automatisierte Zugriffe (HTTP 403) – Fehler werden in der UI angezeigt, die App bleibt funktionsfähig. Die konkrete Anbindung ist offen (siehe `PLAN.md` §8); das Prüfintervall wird in Tagen angegeben (mindestens 1, Standard 1, maximal 30).
-- Kamera-Scan benötigt HTTPS (oder localhost) sowie Kameraberechtigung; Metadaten-Lookup funktioniert nur für gültige ISBN-10/ISBN-13 (keine Titelsuche) und ist Best-Effort – nicht alle EANs/Medienarten werden gefunden (Quellen: Open Library, DNB, Google Books, MusicBrainz).
-- Keine Verleihverwaltung, keine geplanten Preis-Checks (nur manuell).
+- Für zuverlässige Live-Ankaufspreise fehlt ein freigegebener Zugang zu den Anbietern (siehe `PLAN.md` §8).
+- Kamera-Scan benötigt HTTPS (oder localhost) und Kameraberechtigung. Für ISBN-10/13 werden Open Library, DNB, Google Books und MusicBrainz der Reihe nach abgefragt. Sonstige EAN-8/13 und UPC-A gehen nur an MusicBrainz; gescannte UPC-E werden in UPC-A umgewandelt. Für DVDs und Spiele ist die Abdeckung gering. Keine Titelsuche.
+- Keine Verleihverwaltung.
 - `Dockerfile` und `setup.sh` (install/update/rollback/status/backup/restore/uninstall) wurden auf arm64 mit echtem Docker getestet; Test auf einem Raspberry Pi und echte multi-arch-Push-Läufe stehen noch aus.
 - Kein armv7-Image im ersten Entwurf.
 

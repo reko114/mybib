@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import httpx
 import pytest
 from conftest import CSRF, login
 
@@ -55,6 +56,7 @@ def test_parse_dnb():
             xmlns:dc="http://purl.org/dc/elements/1.1/">
           <dc:title>Nordkorea : Steinzeitkommunismus und Atomwaffen / Pierre Rigoulot. Aus dem Franz. von Martin Breitfeld</dc:title>
           <dc:creator>Rigoulot, Pierre [Verfasser]</dc:creator>
+          <dc:creator>Breitfeld, Martin [Übersetzer]</dc:creator>
           <dc:publisher>Köln : Kiepenheuer und Witsch</dc:publisher>
           <dc:date>2003</dc:date>
         </dc>
@@ -162,3 +164,74 @@ def test_lookup_endpoint_not_found(client, monkeypatch):
     monkeypatch.setattr(metadata_router, "lookup_isbn", fake_lookup)
     response = client.get(f"/api/metadata/isbn/{ISBN13}")
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("code", ["bad9780306406157", "03064061X2", "96385075", "036000291453"])
+def test_reject_invalid_codes(code):
+    with pytest.raises(ValueError):
+        normalize_isbn(code)
+
+
+@pytest.mark.parametrize("code", ["96385074", "036000291452", "4006381333931"])
+def test_non_book_codes_only_query_musicbrainz(client, code):
+    login(client)
+
+    def respond(request):
+        assert request.url.host == "musicbrainz.org"
+        assert request.url.params["query"] == f"barcode:{code}"
+        return httpx.Response(200, json={"releases": [{"title": "Album", "barcode": code}]})
+
+    client.app.state.http_client_factory = lambda timeout: httpx.AsyncClient(
+        transport=httpx.MockTransport(respond)
+    )
+    response = client.get(f"/api/metadata/isbn/{code}")
+    assert response.status_code == 200
+    assert response.json()["identifier"] == code
+    assert response.json()["media_type"] == "cd"
+
+
+def test_lookup_fallback_and_save(client):
+    login(client)
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        if request.url.host == "openlibrary.org":
+            raise httpx.ReadTimeout("timeout")
+        if request.url.host == "services.dnb.de":
+            return httpx.Response(200, text="<broken")
+        assert request.url.params["q"] == f"isbn:{ISBN13}"
+        wrong = {
+            "title": "Other",
+            "industryIdentifiers": [{"type": "ISBN_13", "identifier": "9783442477401"}],
+        }
+        right = {
+            "title": "Book",
+            "authors": ["A" * 350],
+            "publishedDate": "2001",
+            "industryIdentifiers": [{"type": "ISBN_10", "identifier": ISBN10}],
+        }
+        return httpx.Response(200, json={"items": [{"volumeInfo": wrong}, {"volumeInfo": right}]})
+
+    client.app.state.http_client_factory = lambda timeout: httpx.AsyncClient(
+        transport=httpx.MockTransport(respond)
+    )
+    response = client.get("/api/metadata/isbn/0-306-40615-2")
+    assert calls == ["openlibrary.org", "services.dnb.de", "www.googleapis.com"]
+    data = response.json()
+    assert data.pop("source") == "Google Books"
+    assert data["title"] == "Book"
+    assert data["year"] == 2001
+    saved = client.post("/api/items", headers=CSRF, json=data)
+    assert saved.is_success, saved.text
+    assert saved.json()["identifier"] == ISBN13
+    assert saved.json()["source"] == ""
+
+
+@pytest.mark.parametrize("status, expected", [(200, 404), (429, 503), (500, 503)])
+def test_lookup_no_match_or_outage(client, status, expected):
+    login(client)
+    client.app.state.http_client_factory = lambda timeout: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(status, json={}))
+    )
+    assert client.get(f"/api/metadata/isbn/{ISBN13}").status_code == expected

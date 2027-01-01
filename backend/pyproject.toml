@@ -10,6 +10,7 @@ dependencies = [
     "alembic>=1.13",
     "httpx>=0.27",
     "beautifulsoup4>=4.12",
+    "protego>=0.7.0",
     "webauthn>=2.0",
     "python-multipart>=0.0.9",
 ]

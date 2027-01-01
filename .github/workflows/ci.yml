@@ -44,6 +44,8 @@ jobs:
         run: npm ci
       - name: Type/Svelte check
         run: npm run check
+      - name: Barcode tests
+        run: node --test tests/*.test.mjs
       - name: Build
         run: npm run build
       - name: Ensure no external runtime resources in HTML/CSS

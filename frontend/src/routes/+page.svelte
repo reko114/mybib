@@ -18,6 +18,9 @@
   let items = $state<Item[]>([]);
   let loading = $state(true);
   let error = $state('');
+  let listError = $state('');
+  let request: AbortController | undefined;
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let q = $state('');
   let statusFilter = $state('');
   let mediaTypeFilter = $state('');
@@ -52,23 +55,43 @@
   const archiveFilterLocked = $derived(statusFilter === 'sold' || statusFilter === 'disposed');
 
   async function loadItems() {
+    clearTimeout(searchTimer);
+    request?.abort();
+    request = new AbortController();
+    const { signal } = request;
     loading = true;
-    error = '';
+    listError = '';
     const params = new URLSearchParams();
     if (q.trim()) params.set('q', q.trim());
     if (statusFilter) params.set('status', statusFilter);
     if (mediaTypeFilter) params.set('media_type', mediaTypeFilter);
     if (includeArchived || archiveFilterLocked) params.set('include_archived', 'true');
     try {
-      items = await api<Item[]>(`/items?${params.toString()}`);
+      const result = await api<Item[]>(`/items?${params.toString()}`, { signal });
+      if (!signal.aborted) items = result;
     } catch (err) {
-      error = err instanceof Error ? err.message : tr('common.error');
+      if (!signal.aborted) listError = err instanceof Error ? err.message : tr('common.error');
     } finally {
-      loading = false;
+      if (!signal.aborted) loading = false;
     }
   }
 
-  onMount(loadItems);
+  function search(value: string) {
+    q = value;
+    request?.abort();
+    clearTimeout(searchTimer);
+    loading = true;
+    listError = '';
+    searchTimer = setTimeout(loadItems, 250);
+  }
+
+  onMount(() => {
+    void loadItems();
+    return () => {
+      clearTimeout(searchTimer);
+      request?.abort();
+    };
+  });
 
   async function createItem(input: ItemInput) {
     saving = true;
@@ -86,6 +109,7 @@
   }
 
   function openAdd() {
+    error = '';
     if (mode === 'add') {
       mode = 'list';
       return;
@@ -95,6 +119,7 @@
   }
 
   function openImport() {
+    error = '';
     if (mode === 'import') {
       mode = 'list';
       return;
@@ -108,6 +133,7 @@
   async function submitImport(event: SubmitEvent) {
     event.preventDefault();
     if (!importFile) return;
+    const form = event.currentTarget as HTMLFormElement;
     importing = true;
     importError = '';
     importResult = null;
@@ -119,6 +145,7 @@
         body: formData
       });
       importFile = null;
+      form.reset();
       await loadItems();
     } catch (err) {
       importError = err instanceof Error ? err.message : tr('common.error');
@@ -155,18 +182,24 @@
   </div>
   <div class="actions">
     {#if mode === 'list'}
-      <span class="badge">{$t('inventory.count', { count: items.length })}</span>
+      <span class="badge" role="status">
+        {#if loading}
+          {$t('common.loading')}
+        {:else if !listError}
+          {items.length === 1 ? $t('inventory.single') : $t('inventory.count', { count: items.length })}
+        {/if}
+      </span>
     {/if}
-    <button class="btn" type="button" onclick={openImport}>
+    <button class="btn" type="button" onclick={openImport} disabled={saving || importing}>
       {mode === 'import' ? $t('common.close') : $t('import.open')}
     </button>
-    <button class="btn btn-primary" type="button" onclick={openAdd}>
+    <button class="btn btn-primary" type="button" onclick={openAdd} disabled={saving || importing}>
       {mode === 'add' ? $t('common.close') : $t('inventory.addItem')}
     </button>
   </div>
 </div>
 
-{#if error}
+{#if mode === 'add' && error}
   <div class="banner banner-error" role="alert">{error}</div>
 {/if}
 
@@ -212,6 +245,7 @@
           class="input"
           type="file"
           accept=".csv,text/csv"
+          disabled={importing}
           onchange={(event) => {
             importFile = event.currentTarget.files?.[0] ?? null;
           }}
@@ -264,8 +298,9 @@
         class="input"
         type="search"
         placeholder={$t('inventory.searchPlaceholder')}
-        bind:value={q}
-        oninput={() => void loadItems()}
+        maxlength="200"
+        value={q}
+        oninput={(event) => search(event.currentTarget.value)}
       />
     </div>
     <div class="field">
@@ -273,12 +308,15 @@
       <select
         id="status-filter"
         class="select"
-        bind:value={statusFilter}
-        onchange={() => void loadItems()}
+        value={statusFilter}
+        onchange={(event) => {
+          statusFilter = event.currentTarget.value;
+          void loadItems();
+        }}
       >
         <option value="">{$t('common.all')}</option>
         {#each statuses as status}
-          <option value={status}>{tr(`status.${status}`)}</option>
+          <option value={status}>{$t(`status.${status}`)}</option>
         {/each}
       </select>
     </div>
@@ -287,12 +325,15 @@
       <select
         id="type-filter"
         class="select"
-        bind:value={mediaTypeFilter}
-        onchange={() => void loadItems()}
+        value={mediaTypeFilter}
+        onchange={(event) => {
+          mediaTypeFilter = event.currentTarget.value;
+          void loadItems();
+        }}
       >
         <option value="">{$t('common.all')}</option>
         {#each mediaTypes as type}
-          <option value={type}>{tr(`media.${type}`)}</option>
+          <option value={type}>{$t(`media.${type}`)}</option>
         {/each}
       </select>
     </div>
@@ -310,7 +351,10 @@
     </label>
   </section>
 
-  {#if loading && items.length === 0}
+  {#if listError}
+    <div class="banner banner-error" role="alert">{listError}</div>
+    <button class="btn" type="button" onclick={loadItems}>{$t('common.retry')}</button>
+  {:else if loading && items.length === 0}
     <div class="empty-state">
       <span class="spinner" aria-hidden="true"></span>
       <p style="margin-top: 0.5rem;">{$t('common.loading')}</p>
@@ -323,7 +367,7 @@
       {/if}
     </div>
   {:else}
-    <div class="card item-list">
+    <div class="card item-list" aria-busy={loading}>
       <div class="item-list-head">
         <span>{$t('list.cover')}</span>
         <span>{$t('list.type')}</span>
@@ -338,7 +382,7 @@
             <Cover {item} size="thumb" />
           </span>
           <span class="item-row-type">
-            <span class="badge badge-type">{tr(`media.${item.media_type}`)}</span>
+            <span class="badge badge-type">{$t(`media.${item.media_type}`)}</span>
           </span>
           <span class="item-row-main">
             <span class="item-title">{item.title}</span>
@@ -348,7 +392,7 @@
           </span>
           <span class="mono item-row-id">{item.identifier || '—'}</span>
           <span class="item-row-status">
-            <span class={`badge badge-${item.status}`}>{tr(`status.${item.status}`)}</span>
+            <span class={`badge badge-${item.status}`}>{$t(`status.${item.status}`)}</span>
           </span>
           <span class="item-row-loc item-sub">
             {item.location || (item.year ?? '—')}

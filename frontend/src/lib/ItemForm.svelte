@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
-  import { get } from 'svelte/store';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { api, ApiError } from './api';
   import IsbnScanner from './IsbnScanner.svelte';
   import { t } from './i18n';
@@ -29,25 +28,25 @@
     title: string;
     creator: string;
     publisher: string;
-    year: string;
+    year: number | undefined;
     identifier: string;
     edition: string;
     condition: string;
     status: ItemStatus;
-    purchase_price: string;
+    purchase_price: number | undefined;
     purchase_date: string;
     location: string;
     notes: string;
     tags: string;
     source: string;
     owner: string;
-    sale_price: string;
+    sale_price: number | undefined;
     sale_date: string;
     buyer: string;
     invoice_number: string;
   }
 
-  const tr = (key: string, vars?: Record<string, string | number>) => get(t)(key, vars);
+  const tr = $derived($t);
 
   const form = $state<FormState>(
     untrack(() => ({
@@ -55,19 +54,19 @@
       title: initial.title ?? '',
       creator: initial.creator ?? '',
       publisher: initial.publisher ?? '',
-      year: initial.year != null ? String(initial.year) : '',
+      year: initial.year ?? undefined,
       identifier: initial.identifier ?? '',
       edition: initial.edition ?? '',
       condition: initial.condition ?? 'used',
       status: initial.status ?? 'owned',
-      purchase_price: initial.purchase_price != null ? String(initial.purchase_price) : '',
+      purchase_price: initial.purchase_price ?? undefined,
       purchase_date: initial.purchase_date ?? '',
       location: initial.location ?? '',
       notes: initial.notes ?? '',
       tags: initial.tags ?? '',
       source: initial.source ?? '',
       owner: initial.owner ?? '',
-      sale_price: initial.sale_price != null ? String(initial.sale_price) : '',
+      sale_price: initial.sale_price ?? undefined,
       sale_date: initial.sale_date ?? '',
       buyer: initial.buyer ?? '',
       invoice_number: initial.invoice_number ?? ''
@@ -108,69 +107,104 @@
   let lookupBusy = $state(false);
   let lookupMessage = $state('');
   let lookupError = $state('');
+  let pending: AbortController | undefined;
+  let autoFilled: IsbnLookupResponse | undefined;
+  let mediaTypeSelected = untrack(() => initial.media_type !== undefined);
+  let changed = false;
 
-  async function lookupMetadata(rawIdentifier?: string) {
-    const identifier = (rawIdentifier ?? form.identifier).trim();
+  onDestroy(() => pending?.abort());
+
+  function identifierChanged() {
+    pending?.abort();
+    lookupBusy = false;
+    changed = true;
+    lookupMessage = lookupError = '';
+    if (autoFilled) {
+      for (const key of ['title', 'creator', 'publisher'] as const) {
+        if (form[key] === autoFilled[key]) form[key] = '';
+      }
+      if (form.year === autoFilled.year) form.year = undefined;
+      if (!mediaTypeSelected) form.media_type = 'book';
+      autoFilled = undefined;
+    }
+  }
+
+  async function lookupMetadata() {
+    if (busy || lookupBusy) return;
+    changed = false;
+    const identifier = form.identifier.replace(/[\s-]/g, '').toUpperCase();
     lookupMessage = '';
     lookupError = '';
     if (!identifier) {
       lookupError = tr('lookup.needIdentifier');
       return;
     }
+    if (!/^(?:\d{8}|\d{9}[\dX]|\d{12,13})$/.test(identifier)) {
+      lookupError = tr('lookup.invalid');
+      return;
+    }
+    const request = new AbortController();
+    pending = request;
     lookupBusy = true;
     try {
       const meta = await api<IsbnLookupResponse>(
-        `/metadata/isbn/${encodeURIComponent(identifier)}`
+        `/metadata/isbn/${identifier}`, { signal: request.signal }
       );
-      form.identifier = meta.identifier || identifier;
-      if (meta.title) form.title = meta.title;
-      if (meta.creator) form.creator = meta.creator;
-      if (meta.publisher) form.publisher = meta.publisher;
-      if (meta.year != null) form.year = String(meta.year);
-      if (meta.media_type) form.media_type = meta.media_type;
+      if (request.signal.aborted) return;
+      form.identifier = meta.identifier;
+      autoFilled ??= { ...meta, title: '', creator: '', publisher: '', year: null };
+      for (const key of ['title', 'creator', 'publisher'] as const) {
+        if (!form[key].trim() && meta[key]) form[key] = autoFilled[key] = meta[key];
+      }
+      if (form.year == null && meta.year != null) form.year = autoFilled.year = meta.year;
+      if (!mediaTypeSelected) form.media_type = meta.media_type;
       lookupMessage = tr('lookup.found', { source: meta.source });
     } catch (err) {
+      if (request.signal.aborted) return;
       if (err instanceof ApiError && err.status === 404) {
         lookupError = tr('lookup.notFound');
       } else if (err instanceof ApiError && err.status === 400) {
         lookupError = tr('lookup.invalid');
       } else {
-        lookupError = err instanceof Error ? err.message : tr('common.error');
+        lookupError = tr('lookup.unavailable');
       }
     } finally {
-      lookupBusy = false;
+      if (pending === request) {
+        pending = undefined;
+        lookupBusy = false;
+      }
     }
   }
 
   async function handleDetected(value: string) {
+    identifierChanged();
     form.identifier = value;
     showScanner = false;
-    await lookupMetadata(value);
+    await lookupMetadata();
   }
 
   async function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
-    const yearText = form.year.trim();
-    const priceText = form.purchase_price.trim();
-    const salePriceText = form.sale_price.trim();
+    if (lookupBusy || busy) return;
+    showScanner = false;
     const payload: ItemInput = {
       media_type: form.media_type,
       title: form.title.trim(),
       creator: form.creator.trim(),
       publisher: form.publisher.trim(),
-      year: yearText ? Number(yearText) : null,
+      year: form.year ?? null,
       identifier: form.identifier.trim(),
       edition: form.edition.trim(),
       condition: form.condition,
       status: form.status,
-      purchase_price: priceText ? Number(priceText) : null,
+      purchase_price: form.purchase_price ?? null,
       purchase_date: form.purchase_date || null,
       location: form.location.trim(),
       notes: form.notes.trim(),
       tags: form.tags.trim(),
       source: form.source.trim(),
       owner: form.owner.trim(),
-      sale_price: salePriceText ? Number(salePriceText) : null,
+      sale_price: form.sale_price ?? null,
       sale_date: form.sale_date || null,
       buyer: form.buyer.trim(),
       invoice_number: form.invoice_number.trim()
@@ -183,7 +217,8 @@
   <div class="form-grid">
     <div class="field">
       <label for="media_type">{tr('form.mediaType')}</label>
-      <select id="media_type" class="select" bind:value={form.media_type}>
+      <select id="media_type" class="select" bind:value={form.media_type}
+        onchange={() => (mediaTypeSelected = true)}>
         {#each mediaTypes as type}
           <option value={type}>{tr(`media.${type}`)}</option>
         {/each}
@@ -205,6 +240,7 @@
         id="title"
         class="input"
         required
+        pattern=".*\S.*"
         maxlength="500"
         placeholder={tr('form.titlePlaceholder')}
         bind:value={form.title}
@@ -269,6 +305,16 @@
         maxlength="64"
         placeholder={tr('form.identifierPlaceholder')}
         bind:value={form.identifier}
+        oninput={identifierChanged}
+        onblur={() => {
+          if (changed && form.identifier.trim()) void lookupMetadata();
+        }}
+        onkeydown={(event) => {
+          if (event.key === 'Enter' && !event.isComposing) {
+            event.preventDefault();
+            void lookupMetadata();
+          }
+        }}
       />
       <div class="inline-actions">
         <button
@@ -282,7 +328,7 @@
           class="btn btn-sm"
           type="button"
           onclick={() => lookupMetadata()}
-          disabled={lookupBusy}
+          disabled={lookupBusy || busy}
         >
           {#if lookupBusy}<span class="spinner" aria-hidden="true"></span>{/if}
           {lookupBusy ? tr('lookup.busy') : tr('lookup.search')}
@@ -405,7 +451,7 @@
   </div>
 
   <div class="actions" style="margin-top: 1rem; justify-content: flex-end;">
-    <button class="btn btn-primary" type="submit" disabled={busy}>
+    <button class="btn btn-primary" type="submit" disabled={busy || lookupBusy}>
       {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
       {submitLabel}
     </button>

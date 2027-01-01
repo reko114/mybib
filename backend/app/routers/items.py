@@ -15,10 +15,9 @@ from fastapi import (
     status,
 )
 from fastapi.responses import FileResponse
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session as DbSession
 
-from ..adapters import ADAPTERS
 from ..config import Settings
 from ..covers import (
     CoverTooLargeError,
@@ -31,15 +30,15 @@ from ..covers import (
 from ..csv_import import parse_csv_import
 from ..database import utcnow
 from ..models import Item, PriceSnapshot, Session
+from ..prices import ItemChanged, check_item
 from ..schemas import (
     CsvImportError,
     CsvImportResult,
     ItemCreate,
     ItemRead,
     ItemUpdate,
-    PriceCheckPlatformResult,
+    ManualPrice,
     PriceCheckResponse,
-    PriceOfferRead,
     PriceSnapshotRead,
     SuggestionsResponse,
 )
@@ -72,18 +71,12 @@ def list_items(
 ) -> list[Item]:
     stmt = select(Item)
     if q.strip():
-        pattern = f"%{q.strip()}%"
-        stmt = stmt.where(
-            or_(
-                Item.title.ilike(pattern),
-                Item.creator.ilike(pattern),
-                Item.publisher.ilike(pattern),
-                Item.identifier.ilike(pattern),
-                Item.tags.ilike(pattern),
-                Item.source.ilike(pattern),
-                Item.owner.ilike(pattern),
-            )
+        term = q.strip().casefold()
+        fields = (
+            Item.title, Item.creator, Item.publisher, Item.identifier,
+            Item.tags, Item.source, Item.owner, Item.location,
         )
+        stmt = stmt.where(or_(*(func.instr(func.casefold(field), term) > 0 for field in fields)))
     if status_filter:
         stmt = stmt.where(Item.status == status_filter)
     elif not include_archived:
@@ -125,12 +118,12 @@ def create_item(
 
 
 @router.post("/import/csv", response_model=CsvImportResult)
-async def import_csv(
+def import_csv(
     file: UploadFile = File(...),
     db: DbSession = Depends(get_db),
     _session: Session = Depends(get_current_session),
 ) -> CsvImportResult:
-    data = await file.read(MAX_CSV_BYTES + 1)
+    data = file.file.read(MAX_CSV_BYTES + 1)
     if len(data) > MAX_CSV_BYTES:
         raise HTTPException(status_code=413, detail="CSV file too large (max 5 MB)")
     try:
@@ -196,7 +189,7 @@ def delete_item(
 
 
 @router.post("/{item_id}/cover", response_model=ItemRead)
-async def upload_cover(
+def upload_cover(
     item_id: int,
     request: Request,
     file: UploadFile = File(...),
@@ -205,7 +198,7 @@ async def upload_cover(
 ) -> Item:
     item = _get_item(db, item_id)
     try:
-        data, extension = await read_valid_cover(file)
+        data, extension = read_valid_cover(file)
     except CoverTooLargeError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
     except UnsupportedCoverError as exc:
@@ -214,12 +207,16 @@ async def upload_cover(
     settings: Settings = request.app.state.settings
     directory = covers_dir(settings)
     filename = f"{item.id}-{uuid4().hex}{extension}"
-    (directory / filename).write_bytes(data)
-
     old_filename = item.cover_filename
-    item.cover_filename = filename
-    item.updated_at = utcnow()
-    db.commit()
+    try:
+        (directory / filename).write_bytes(data)
+        item.cover_filename = filename
+        item.updated_at = utcnow()
+        db.commit()
+    except Exception:
+        db.rollback()
+        delete_cover_file(settings, filename)
+        raise
     db.refresh(item)
     delete_cover_file(settings, old_filename)
     return item
@@ -280,6 +277,22 @@ def list_prices(
     return list(db.scalars(stmt).all())
 
 
+@router.post("/{item_id}/prices", response_model=PriceSnapshotRead, status_code=201)
+def record_price(
+    item_id: int,
+    payload: ManualPrice,
+    db: DbSession = Depends(get_db),
+    _session: Session = Depends(get_current_session),
+) -> PriceSnapshot:
+    item = _get_item(db, item_id)
+    snapshot = PriceSnapshot(
+        item_id=item.id, platform=payload.platform, price=payload.price, source="manual"
+    )
+    db.add(snapshot)
+    db.commit()
+    return snapshot
+
+
 @router.post("/{item_id}/prices/check", response_model=PriceCheckResponse)
 async def check_prices(
     item_id: int,
@@ -287,71 +300,12 @@ async def check_prices(
     db: DbSession = Depends(get_db),
     _session: Session = Depends(get_current_session),
 ) -> PriceCheckResponse:
-    settings: Settings = request.app.state.settings
     item = _get_item(db, item_id)
-    query = item.identifier.strip() or item.title.strip()
-    if item.creator.strip() and not item.identifier.strip():
-        query = f"{item.title} {item.creator}".strip()
-    if not query:
+    if not item.identifier.strip() and not item.title.strip():
         raise HTTPException(status_code=400, detail="Item has no identifier or title")
-
-    enabled = set(get_enabled_platforms(db))
-    results: list[PriceCheckPlatformResult] = []
-    created: list[PriceSnapshot] = []
-    client = request.app.state.http_client_factory(settings.fetch_timeout_seconds)
+    if request.app.state.price_lock.locked():
+        raise HTTPException(status_code=429, detail="Price check in progress")
     try:
-        for name, adapter in ADAPTERS.items():
-            if name not in enabled:
-                results.append(PriceCheckPlatformResult(platform=name, status="disabled"))
-                continue
-            try:
-                offers = await adapter.search(query, client)
-            except Exception as exc:  # noqa: BLE001 - adapters fail soft by design
-                results.append(
-                    PriceCheckPlatformResult(platform=name, status="error", error=str(exc))
-                )
-                continue
-
-            offer_reads: list[PriceOfferRead] = []
-            fetched_at = utcnow()
-            for offer in offers:
-                offer_reads.append(
-                    PriceOfferRead(
-                        title=offer.title,
-                        price=offer.price,
-                        currency=offer.currency,
-                        condition=offer.condition,
-                        url=offer.url,
-                        available=offer.available,
-                    )
-                )
-                snapshot = PriceSnapshot(
-                    item_id=item.id,
-                    platform=name,
-                    price=offer.price,
-                    currency=offer.currency,
-                    condition=offer.condition,
-                    url=offer.url,
-                    available=offer.available,
-                    fetched_at=fetched_at,
-                )
-                db.add(snapshot)
-                created.append(snapshot)
-            results.append(
-                PriceCheckPlatformResult(
-                    platform=name,
-                    status="ok" if offers else "no_results",
-                    offers=offer_reads,
-                )
-            )
-        if created:
-            db.commit()
-            for snapshot in created:
-                db.refresh(snapshot)
-    finally:
-        await client.aclose()
-
-    return PriceCheckResponse(
-        results=results,
-        snapshots=[PriceSnapshotRead.model_validate(s) for s in created],
-    )
+        return await check_item(request.app.state, db, item, get_enabled_platforms(db))
+    except ItemChanged as exc:
+        raise HTTPException(status_code=409, detail="Item changed during price check") from exc
