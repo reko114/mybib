@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import pytest
 from conftest import CSRF, login
 
 from app.adapters import ADAPTERS
 from app.adapters.base import AdapterError, PriceOffer
+
+REBUY_URL = "https://www.rebuy.de/verkaufen/buecher/der-herr-der-ringe_123"
 
 
 def _create_item(client, **overrides):
@@ -66,6 +69,18 @@ def test_settings_defaults_and_update(client):
     assert response.status_code == 200
     assert response.json()["enabled_platforms"] == ["rebuy"]
     assert response.json()["price_check_interval_days"] == 7
+
+
+def test_settings_count_automatically_checked_items(client):
+    login(client)
+    _create_item(client, status="forsale")
+    _create_item(client, status="forsale", rebuy_url=REBUY_URL)
+    _create_item(client, status="forsale", identifier="")
+    _create_item(client, status="owned")
+    for platforms, expected in [(["rebuy", "momox"], 2), (["rebuy"], 1), ([], 0)]:
+        body = {"enabled_platforms": platforms, "price_check_interval_days": 3}
+        data = client.put("/api/settings", json=body, headers=CSRF).json()
+        assert data["price_check_items"] == expected
 
 
 def test_map_and_for_sale_item(client):
@@ -143,25 +158,14 @@ def test_default_list_hides_sold_and_disposed(client):
 
 def test_price_check_stores_offers_and_fails_soft(client, monkeypatch):
     login(client)
-    item = _create_item(client)
+    item = _create_item(client, rebuy_url=REBUY_URL)
     url_item_id = item["id"]
 
-    async def fake_rebuy_search(self, query, http_client):
-        assert query == "9783442479226"
-        return [
-            PriceOffer(
-                title="Der Herr der Ringe",
-                price=7.5,
-                condition="gebraucht",
-                url="https://www.rebuy.de/i,123",
-            )
-        ]
+    async def fake_rebuy_search(identifier, url, http_client):
+        assert (identifier, url) == ("9783442479226", REBUY_URL)
+        return [PriceOffer(title="Der Herr der Ringe", price=7.5, url=url)]
 
-    async def fake_momox_search(self, query, http_client):
-        raise AdapterError("HTTP 403 from momox")
-
-    monkeypatch.setattr(ADAPTERS["rebuy"], "search", fake_rebuy_search.__get__(ADAPTERS["rebuy"]))
-    monkeypatch.setattr(ADAPTERS["momox"], "search", fake_momox_search.__get__(ADAPTERS["momox"]))
+    monkeypatch.setattr(ADAPTERS["rebuy"], "search", fake_rebuy_search)
 
     response = client.post(f"/api/items/{url_item_id}/prices/check", headers=CSRF)
     assert response.status_code == 200, response.text
@@ -170,7 +174,6 @@ def test_price_check_stores_offers_and_fails_soft(client, monkeypatch):
     assert by_platform["rebuy"]["status"] == "ok"
     assert by_platform["rebuy"]["offers"][0]["price"] == 7.5
     assert by_platform["momox"]["status"] == "error"
-    assert "403" in by_platform["momox"]["error"]
     assert len(data["snapshots"]) == 1
 
     prices = client.get(f"/api/items/{url_item_id}/prices").json()
@@ -196,16 +199,20 @@ def test_manual_price_is_labelled_and_does_not_trigger_requests(client):
     assert client.get("/api/settings").json()["price_paused_until"] == {}
 
 
-def test_price_check_no_results(client, monkeypatch):
+@pytest.mark.parametrize("failure", [None, AdapterError("EAN mismatch", 60)])
+def test_price_check_without_offer_keeps_last_price(client, monkeypatch, failure):
     login(client)
-    item = _create_item(client)
+    item = _create_item(client, rebuy_url=REBUY_URL)
+    path = f"/api/items/{item['id']}/prices"
+    client.post(path, json={"platform": "rebuy", "price": 3}, headers=CSRF)
 
-    async def empty_search(self, query, http_client):
+    async def no_offer(identifier, url, http_client):
+        if failure:
+            raise failure
         return []
 
-    monkeypatch.setattr(ADAPTERS["rebuy"], "search", empty_search.__get__(ADAPTERS["rebuy"]))
-    monkeypatch.setattr(ADAPTERS["momox"], "search", empty_search.__get__(ADAPTERS["momox"]))
-    response = client.post(f"/api/items/{item['id']}/prices/check", headers=CSRF)
-    assert response.status_code == 200
-    statuses = {r["platform"]: r["status"] for r in response.json()["results"]}
-    assert statuses == {"rebuy": "no_results", "momox": "no_results"}
+    monkeypatch.setattr(ADAPTERS["rebuy"], "search", no_offer)
+    result = client.post(f"{path}/check", headers=CSRF).json()["results"][0]
+    assert result["status"] == ("error" if failure else "no_results")
+    assert result["error"] == (str(failure) if failure else None)
+    assert [price["price"] for price in client.get(path).json()] == [3]

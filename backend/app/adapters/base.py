@@ -6,20 +6,23 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from time import monotonic
-from urllib.parse import urljoin, urlsplit
 
 import httpx
-from bs4 import BeautifulSoup
 from protego import Protego
 
 USER_AGENT = "mybib/0.1 (+https://github.com/reko114/mybib)"
 DAY = 86400
+ITEM_PAUSE = 60  # The problem concerns one item, not the whole platform.
 
 
 class AdapterError(Exception):
     def __init__(self, message: str, pause_seconds: int = 3600):
         super().__init__(message)
         self.pause_seconds = pause_seconds
+
+
+class PageNotFound(AdapterError):
+    pass
 
 
 @dataclass
@@ -36,7 +39,18 @@ _AMOUNT = r"[0-9]{1,4}(?:[.,][0-9]{2})?"
 _PRICE_RE = re.compile(
     rf"(?<![\d.,-])({_AMOUNT})\s*(?:€|EUR)|(?:€|EUR)\s*({_AMOUNT})(?![\d.,])", re.IGNORECASE
 )
-_LABEL = re.compile(r"\b(?:Ankaufspreis|Du erhältst|Wir zahlen dir)\s*:?\s*$", re.IGNORECASE)
+
+
+def normalize_ean(value: str) -> str:
+    """Return a comparable EAN: ISBN-10 and UPC-A become 13 digits, invalid input ''."""
+    code = re.sub(r"[\s-]", "", value).upper()
+    if re.fullmatch(r"[0-9]{9}[0-9X]", code):
+        base = "978" + code[:9]
+        total = sum(int(digit) * (3 if i % 2 else 1) for i, digit in enumerate(base))
+        return base + str(-total % 10)
+    if re.fullmatch(r"[0-9]{12}", code):
+        return "0" + code
+    return code if re.fullmatch(r"[0-9]{8}|[0-9]{13}", code) else ""
 
 
 def extract_price(text: str) -> float | None:
@@ -57,13 +71,17 @@ def retry_after(value: str) -> int:
             return 0
 
 
-async def fetch(client: httpx.AsyncClient, url: str, limit: int) -> str:
+async def fetch(
+    client: httpx.AsyncClient, url: str, limit: int, headers: dict[str, str] | None = None
+) -> str:
     async with client.stream(
         "GET",
         url,
-        headers={"User-Agent": USER_AGENT, "Accept-Language": "de"},
+        headers={"User-Agent": USER_AGENT, "Accept-Language": "de", **(headers or {})},
         follow_redirects=False,
     ) as response:
+        if response.status_code in (404, 410):
+            raise PageNotFound("Product page not found", ITEM_PAUSE)
         if response.status_code != 200:
             pause = DAY if response.status_code in (401, 403, 429) else 3600
             raise AdapterError(
@@ -82,15 +100,18 @@ class PriceAdapter:
     name: str
     label: str
     origin: str
-    selectors: str
+    # Item attribute holding the product page URL supplied by the user.
+    link_field = ""
     _rules: Protego | None = None
     _expires = 0.0
 
-    def search_url(self, query: str) -> str:
-        raise NotImplementedError
-
-    async def search(self, query: str, client: httpx.AsyncClient) -> list[PriceOffer]:
-        url = self.search_url(query)
+    async def search(
+        self, identifier: str, url: str, client: httpx.AsyncClient
+    ) -> list[PriceOffer]:
+        """Read one product page. An empty list means: currently not bought."""
+        ean = normalize_ean(identifier)
+        if not ean:
+            raise AdapterError("No valid ISBN/EAN/UPC to verify the product", ITEM_PAUSE)
         if self._rules is None or monotonic() >= self._expires:
             text = await fetch(client, self.origin + "/robots.txt", 512_000)
             if "<html" in text.lower() or not re.search(r"(?im)^\s*user-agent\s*:", text):
@@ -99,39 +120,11 @@ class PriceAdapter:
             self._expires = monotonic() + DAY / 2
         rules = self._rules
         if not rules.can_fetch(url, "mybib"):
-            raise AdapterError("Search disallowed by robots.txt", DAY)
+            raise AdapterError("Page disallowed by robots.txt", DAY)
         if rules.request_rate("mybib") or rules.crawl_delay("mybib"):
             raise AdapterError("Custom robots.txt rate policy; automatic access paused", DAY)
         html = await fetch(client, url, 2_000_000)
-        if "cf-chl" in html or "Just a moment..." in html:
-            raise AdapterError("Browser verification required", DAY)
-        return await asyncio.to_thread(self.parse, html, query)
+        return await asyncio.to_thread(self.parse, html, ean, url)
 
-    def parse(self, html: str, query: str = "") -> list[PriceOffer]:
-        soup = BeautifulSoup(html, "html.parser")
-        offers: dict[str, PriceOffer] = {}
-        for link in soup.select(self.selectors):
-            url = urljoin(self.origin, link["href"])
-            if not url.startswith(self.origin + "/"):
-                continue
-            card = link.find_parent(["article", "li"]) or link
-            text = card.get_text(" ", strip=True)
-            match = _PRICE_RE.search(text)
-            price = extract_price(text)
-            if not price or not match or not _LABEL.search(text[: match.start()]):
-                continue
-            if len(card.select(self.selectors)) > 1:
-                continue
-            image = link.find("img")
-            title = (image.get("alt", "") if image else "") or link.get_text(" ", strip=True)
-            # Avoid attributing recommendations or another edition to this item.
-            if query:
-                fields = [text, urlsplit(url).path, str(card.get("data-ean", ""))]
-                pattern = rf"(?<!\w){re.escape(query)}(?!\w)"
-                if not any(re.search(pattern, field, re.IGNORECASE) for field in fields):
-                    continue
-            if title.strip():
-                offers[url] = PriceOffer(title=title[:300], price=price, url=url)
-            if len(offers) == 5:
-                break
-        return list(offers.values())
+    def parse(self, html: str, ean: str, url: str) -> list[PriceOffer]:
+        raise NotImplementedError

@@ -4,8 +4,10 @@
   import { api } from '#lib/api';
   import Cover from '#lib/Cover.svelte';
   import ItemForm from '#lib/ItemForm.svelte';
+  import PriceLoadWarning from '#lib/PriceLoadWarning.svelte';
   import { t } from '#lib/i18n';
   import type {
+    AppSettings,
     CsvImportResult,
     Item,
     ItemInput,
@@ -16,6 +18,7 @@
   const tr = (key: string, vars?: Record<string, string | number>) => get(t)(key, vars);
 
   let items = $state<Item[]>([]);
+  let checkedItems = $state(0);
   let loading = $state(true);
   let error = $state('');
   let listError = $state('');
@@ -76,6 +79,14 @@
     }
   }
 
+  async function loadCheckedItems() {
+    try {
+      checkedItems = (await api<AppSettings>('/settings')).price_check_items;
+    } catch {
+      // Only a hint: the list reports its own errors.
+    }
+  }
+
   function search(value: string) {
     q = value;
     request?.abort();
@@ -87,6 +98,7 @@
 
   onMount(() => {
     void loadItems();
+    void loadCheckedItems();
     return () => {
       clearTimeout(searchTimer);
       request?.abort();
@@ -100,6 +112,7 @@
       await api<Item>('/items', { method: 'POST', body: JSON.stringify(input) });
       mode = 'list';
       formKey += 1;
+      void loadCheckedItems();
       await loadItems();
     } catch (err) {
       error = err instanceof Error ? err.message : tr('common.error');
@@ -146,6 +159,7 @@
       });
       importFile = null;
       form.reset();
+      void loadCheckedItems();
       await loadItems();
     } catch (err) {
       importError = err instanceof Error ? err.message : tr('common.error');
@@ -290,6 +304,7 @@
     {/if}
   </section>
 {:else}
+  <PriceLoadWarning count={checkedItems} />
   <section class="card toolbar">
     <div class="field">
       <label for="search">{$t('inventory.searchPlaceholder')}</label>

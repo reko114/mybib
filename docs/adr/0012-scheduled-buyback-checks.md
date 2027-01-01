@@ -1,6 +1,6 @@
 # ADR-0012: Scheduled buyback checks
 
-- Status: Accepted
+- Status: Accepted; the 20-minute pass interval is superseded by ADR-0015
 - Date: 2027-01-01
 
 ## Context

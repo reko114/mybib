@@ -4,6 +4,7 @@ import os
 
 os.environ.setdefault("MYBIB_ADMIN_PASSWORD", "test-password")
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -22,7 +23,14 @@ def client(tmp_path):
         static_dir=tmp_path / "static",
     )
     app = create_app(settings)
+
+    def offline(request):
+        raise httpx.ConnectError("Tests must not use the network", request=request)
+
     with TestClient(app) as test_client:
+        app.state.http_client_factory = lambda timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(offline)
+        )
         yield test_client
 
 

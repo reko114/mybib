@@ -4,6 +4,7 @@
   import { startRegistration } from '@simplewebauthn/browser';
   import { api } from '#lib/api';
   import { lang, setLang, t, type Lang } from '#lib/i18n';
+  import PriceLoadWarning from '#lib/PriceLoadWarning.svelte';
   import { formatDateTime, localeFor } from '#lib/format';
   import type { AppSettings, ChallengeResponse, Passkey, Platform } from '#lib/types';
 
@@ -16,6 +17,7 @@
 
   let enabledPlatforms = $state<Platform[]>([]);
   let pausedUntil = $state<Record<string, string>>({});
+  let checkedItems = $state(0);
   let interval = $state<number>();
   let loaded = $state(false);
   let saving = $state(false);
@@ -37,6 +39,7 @@
       interval = Math.min(30, Math.max(1, settings.price_check_interval_days));
       passkeys = keys;
       pausedUntil = settings.price_paused_until;
+      checkedItems = settings.price_check_items;
       loaded = true;
     } catch (err) {
       error = err instanceof Error ? err.message : tr('common.error');
@@ -72,6 +75,7 @@
       enabledPlatforms = [...settings.enabled_platforms];
       interval = Math.min(30, Math.max(1, settings.price_check_interval_days));
       pausedUntil = settings.price_paused_until;
+      checkedItems = settings.price_check_items;
       message = tr('settings.saved');
     } catch (err) {
       error = err instanceof Error ? err.message : tr('common.error');
@@ -161,6 +165,7 @@
   <div class="settings-grid">
     <form class="card card-pad" onsubmit={saveSettings}>
       <div class="section-head"><h2>{$t('settings.platforms')}</h2></div>
+      <PriceLoadWarning count={checkedItems} />
       <p class="field-hint">{$t('settings.platformsHint')}</p>
       <div style="margin-top: 0.6rem;">
         {#each allPlatforms as platform}

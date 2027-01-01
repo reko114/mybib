@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { api, ApiError } from './api';
+  import { rebuySearchUrl } from './barcode';
   import IsbnScanner from './IsbnScanner.svelte';
   import { t } from './i18n';
   import type {
@@ -30,6 +31,7 @@
     publisher: string;
     year: number | undefined;
     identifier: string;
+    rebuy_url: string;
     edition: string;
     condition: string;
     status: ItemStatus;
@@ -46,6 +48,8 @@
     invoice_number: string;
   }
 
+  const REBUY_PATTERN =
+    '\\s*https://(www\\.)?rebuy\\.de/verkaufen/[A-Za-z0-9\\-]+/[A-Za-z0-9._~%\\-]+_[0-9]+([?#].*)?';
   const tr = $derived($t);
 
   const form = $state<FormState>(
@@ -56,6 +60,7 @@
       publisher: initial.publisher ?? '',
       year: initial.year ?? undefined,
       identifier: initial.identifier ?? '',
+      rebuy_url: initial.rebuy_url ?? '',
       edition: initial.edition ?? '',
       condition: initial.condition ?? 'used',
       status: initial.status ?? 'owned',
@@ -194,6 +199,7 @@
       publisher: form.publisher.trim(),
       year: form.year ?? null,
       identifier: form.identifier.trim(),
+      rebuy_url: form.rebuy_url.trim(),
       edition: form.edition.trim(),
       condition: form.condition,
       status: form.status,
@@ -344,6 +350,26 @@
       {#if showScanner}
         <IsbnScanner onDetected={handleDetected} />
       {/if}
+    </div>
+
+    <div class="field span-2">
+      <label for="rebuy_url">{tr('form.rebuyUrl')}</label>
+      <input
+        id="rebuy_url"
+        class="input"
+        type="url"
+        maxlength="500"
+        pattern={REBUY_PATTERN}
+        title={tr('form.rebuyUrlFormat')}
+        placeholder="https://www.rebuy.de/verkaufen/…/…_123"
+        bind:value={form.rebuy_url}
+      />
+      <p class="field-hint">
+        {tr('form.rebuyUrlHint')}
+        <a href={rebuySearchUrl(form.identifier)} target="_blank" rel="noopener noreferrer">
+          {tr('form.rebuySearch')} ↗
+        </a>
+      </p>
     </div>
 
     <div class="field">
