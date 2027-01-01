@@ -154,8 +154,9 @@ def test_csv_import_new_fields_manga_disposed_and_sale(client):
     login(client)
     csv_text = (
         "title;medienart;herkunft;eigentümer:in;status;verkaufspreis;verkaufsdatum;"
-        "käufer:in;rechnungsnummer\n"
-        "One Piece Band 1;Manga;Rebuy;Carina;Verkauft;8,50;02.04.2024;Max Mustermann;RE-42\n"
+        "käufer:in;rechnungsnummer;rebuy-link\n"
+        "One Piece Band 1;Manga;Rebuy;Carina;Verkauft;8,50;02.04.2024;Max Mustermann;RE-42;"
+        "https://www.rebuy.de/verkaufen/manga/one-piece_7?ref=a\n"
         "Alte DVD;DVD;Flohmarkt;Carina;Entsorgt;;;;\n"
     )
     response = client.post(
@@ -176,6 +177,7 @@ def test_csv_import_new_fields_manga_disposed_and_sale(client):
     assert manga["media_type"] == "manga"
     assert manga["status"] == "sold"
     assert manga["source"] == "Rebuy"
+    assert manga["rebuy_url"] == "https://www.rebuy.de/verkaufen/manga/one-piece_7"
     assert manga["owner"] == "Carina"
     assert manga["sale_price"] == 8.5
     assert manga["sale_date"] == "2024-04-02"

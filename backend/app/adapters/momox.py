@@ -1,13 +1,10 @@
-from urllib.parse import quote_plus
-
 from .base import PriceAdapter
 
 
 class MomoxAdapter(PriceAdapter):
+    """Link-only: momox.at answers automated requests with a Cloudflare challenge."""
+
     name = "momox"
     label = "momox.at"
     origin = "https://www.momox.at"
-    selectors = 'a[href*="/artikel/"], a[href*="/produkt/"]'
-
-    def search_url(self, query: str) -> str:
-        return f"{self.origin}/suchen?search={quote_plus(query)}"
+    automatic = False

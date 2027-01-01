@@ -28,6 +28,7 @@ class Item(Base):
     publisher: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     year: Mapped[int | None] = mapped_column(Integer, nullable=True)
     identifier: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
+    rebuy_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     edition: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     condition: Mapped[str] = mapped_column(String(30), nullable=False, default="used")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="owned", index=True)

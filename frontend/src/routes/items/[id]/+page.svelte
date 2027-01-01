@@ -4,6 +4,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { api, ApiError } from '#lib/api';
+  import { momoxUrl, rebuySearchUrl } from '#lib/barcode';
   import Cover from '#lib/Cover.svelte';
   import ItemForm from '#lib/ItemForm.svelte';
   import { t, lang } from '#lib/i18n';
@@ -18,12 +19,12 @@
   const tr = (key: string, vars?: Record<string, string | number>) => get(t)(key, vars);
 
   const itemId = $derived(Number(page.params.id));
-  const buybackSites: Record<string, string> = {
-    rebuy: 'https://www.rebuy.de/verkaufen',
-    momox: 'https://www.momox.at/'
-  };
 
   let item = $state<Item | null>(null);
+  const buybackSites = $derived<Record<string, string>>({
+    rebuy: item?.rebuy_url || rebuySearchUrl(item?.identifier ?? ''),
+    momox: momoxUrl(item?.identifier ?? '')
+  });
   let prices = $state<PriceSnapshot[]>([]);
   let loading = $state(true);
   let error = $state('');
@@ -252,12 +253,21 @@
                   {$t('item.paused')}
                 {:else if /robots\.txt|Browser verification|HTTP (401|403|429)/.test(result.error)}
                   {$t('item.restricted')}
+                {:else if result.error === 'EAN mismatch'}
+                  {$t('item.eanMismatch')}
+                {:else if result.error === 'Product page not found'}
+                  {$t('item.linkDead')}
                 {:else}
                   {result.error}
                 {/if}
               </span>
             {/if}
-            {#if (result.status === 'error' || result.status === 'no_results') && buybackSites[result.platform]}
+            {#if result.status === 'no_link'}
+              <span class="price-sub">{$t('item.noLink')}</span>
+            {:else if result.status === 'manual'}
+              <span class="price-sub">{$t('item.manualOnly')}</span>
+            {/if}
+            {#if result.status !== 'ok' && result.status !== 'disabled' && buybackSites[result.platform]}
               <a href={buybackSites[result.platform]} target="_blank" rel="noopener noreferrer">
                 {$t('item.checkDirect', { platform: $t(`platform.${result.platform}`) })} ↗
               </a>
@@ -276,7 +286,7 @@
           </div>
         {/each}
       </div>
-      {#if item.identifier && checkResult.results.some((r) => r.status === 'error' || r.status === 'no_results')}
+      {#if item.identifier && checkResult.results.some((r) => r.status === 'error' || r.status === 'no_link')}
         <label class="field-hint" for="check-code">{$t('item.copyCode')}</label>
         <input class="input mono" id="check-code" readonly value={item.identifier}
           onclick={(event) => event.currentTarget.select()}

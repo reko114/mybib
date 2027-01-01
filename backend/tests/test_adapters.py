@@ -4,10 +4,29 @@ import asyncio
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
-from app.adapters.base import AdapterError, extract_price
-from app.adapters.momox import MomoxAdapter
+from app.adapters.base import AdapterError, extract_price, normalize_ean
 from app.adapters.rebuy import RebuyAdapter
+from app.schemas import ItemCreate
+
+URL = "https://www.rebuy.de/verkaufen/nintendo-switch/super-mario-bros-wonder_15188199"
+EAN = "0045496479770"
+ROBOTS = "User-agent: *\nDisallow: /verkaufen/suche\nDisallow: */api\nDisallow: *?*q="
+PRICE = """<div class="price-box"> Unser Angebot
+  <div class="ry-h3" data-cy="product-price"> 21,69 € </div></div>
+  <button data-cy="add-to-cart-button"> In die Versandbox </button>"""
+NOT_BOUGHT = """<button class="ry-btn disabled" data-cy="add-to-cart-button" disabled="">
+  In die Versandbox </button>"""
+
+
+def page(box=PRICE, codes='0045496479<span class="font-weight-bold">770</span><!-- -->'):
+    """Reduced from real rebuy selling pages, fetched 2027-01-01."""
+    return f"""<html><body><div data-cy="product-information">
+      <h1> Super Mario Bros. Wonder <span> - gebraucht verkaufen </span></h1>
+      <div data-cy="ean-isbn-identifiers"> EAN/ISBN: <!--ngtns--> {codes} </div></div>
+      <div data-cy="price-box">{box}</div>
+      <aside>Unser Angebot 99,00 €</aside></body></html>"""
 
 
 def test_extract_price():
@@ -16,93 +35,105 @@ def test_extract_price():
     assert extract_price("kein Preis") is None
 
 
-def test_rebuy_parse():
-    html = """
-    <html><body><div class="card">
-      <a href="/verkaufen/i,123_der-herr-der-ringe">
-        <img alt="Der Herr der Ringe" />
-        <span>Der Herr der Ringe</span>
-        <span>Ankaufspreis: 7,50 €</span>
-      </a>
-    </div></body></html>
-    """
-    offers = RebuyAdapter().parse(html)
-    assert len(offers) == 1
-    assert offers[0].title == "Der Herr der Ringe"
-    assert offers[0].price == 7.5
-    assert offers[0].url == "https://www.rebuy.de/verkaufen/i,123_der-herr-der-ringe"
+def test_normalize_ean():
+    assert normalize_ean("3-446-23489-6") == "9783446234895"
+    assert normalize_ean("045496479770") == EAN
+    assert normalize_ean("978 3446234895") == "9783446234895"
+    assert normalize_ean("Herr der Ringe") == ""
 
 
-def test_momox_parse():
-    html = """
-    <html><body><a href="/artikel/456-harry-potter">
-      <img alt="Harry Potter" /><span>Harry Potter</span><span>Du erhältst € 4,20</span>
-    </a></body></html>
-    """
-    offers = MomoxAdapter().parse(html)
-    assert len(offers) == 1
-    assert offers[0].title == "Harry Potter"
-    assert offers[0].price == 4.2
-    assert offers[0].url == "https://www.momox.at/artikel/456-harry-potter"
+def test_rebuy_offer():
+    (offer,) = RebuyAdapter().parse(page(), EAN, URL)
+    assert (offer.title, offer.price, offer.url) == ("Super Mario Bros. Wonder", 21.69, URL)
 
 
-def test_reject_retail_unrelated_and_ambiguous_prices():
-    assert not RebuyAdapter().parse('<a href="/i,123">Title 12,00 €</a>')
-    adapter = MomoxAdapter()
-    for html in (
-        '<a href="/artikel/123">Title 7,50 €</a>',
-        '<a href="/artikel/123">Title Ankaufspreis: 7,50 € UVP 12,00 €</a>',
-        '<a href="https://example.com/artikel/123">Title Ankaufspreis 7,50 €</a>',
-        '<a href="/artikel/123">Title Ankaufspreis 0,00 €</a>',
-        '<a href="/artikel/123">Title</a><span>Ankaufspreis 7,50 €</span>',
-    ):
-        assert not adapter.parse(html)
-    assert not adapter.parse('<a href="/artikel/123">Title Ankaufspreis 7,50 €</a>', "456")
+def test_rebuy_not_bought_with_isbn10_and_isbn13():
+    codes = "3446234<span>896</span> ,  9783446234<span>895</span>"
+    assert RebuyAdapter().parse(page(NOT_BOUGHT, codes), "9783446234895", URL) == []
 
 
-def search(adapter, handler):
+@pytest.mark.parametrize(
+    ("html", "message", "pause"),
+    [
+        (page(codes="4020628601<span>386</span>"), "EAN mismatch", 60),
+        (page("<button data-cy='add-to-cart-button'>In die Versandbox</button>"), "Price not", 60),
+        (page(PRICE.replace("21,69", "0,00")), "Price not found", 60),
+        (page(PRICE.replace("Unser Angebot", "Kaufen")), "Price not found", 60),
+        ("<html>Wir testen, dass du kein Roboter bist.</html>", "Browser verification", 86400),
+        ("<html>Neue Seite</html>", "Unexpected page layout", 60),
+    ],
+)
+def test_rebuy_never_guesses(html, message, pause):
+    with pytest.raises(AdapterError, match=message) as error:
+        RebuyAdapter().parse(html, EAN, URL)
+    assert error.value.pause_seconds == pause
+
+
+def search(adapter, handler, identifier=EAN):
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await adapter.search("9783442479226", client)
+            return await adapter.search(identifier, URL, client)
 
     return asyncio.run(run())
 
 
 @pytest.mark.parametrize(
-    "robots",
-    [
-        "User-agent: *\nDisallow: /verkaufen/suche",
-        "User-agent: *\nDisallow: *?*q=",
-        "<html>Just a moment...</html>",
-    ],
+    "robots", ["User-agent: *\nDisallow: /verkaufen/", "<html>Just a moment...</html>"]
 )
-def test_disallowed_search_never_sends_identifier(robots):
+def test_disallowed_page_is_never_requested(robots):
     def handler(request):
-        assert request.url.path == "/robots.txt" and not request.url.query
+        assert request.url.path == "/robots.txt"
         return httpx.Response(200, text=robots)
 
     with pytest.raises(AdapterError, match="robots.txt"):
         search(RebuyAdapter(), handler)
 
 
-def test_allowed_lookup_and_retry_after():
+def test_missing_ean_sends_nothing():
+    def handler(request):
+        raise AssertionError("no request expected")
+
+    with pytest.raises(AdapterError, match="ISBN/EAN/UPC"):
+        search(RebuyAdapter(), handler, "")
+
+
+def test_fetch_caches_robots_and_honors_retry_after():
     calls = []
-    adapter = MomoxAdapter()
+    adapter = RebuyAdapter()
+    replies = iter(
+        [
+            httpx.Response(200, text=ROBOTS),
+            httpx.Response(200, text=page()),
+            httpx.Response(404),
+            httpx.Response(429, headers={"Retry-After": "100000"}),
+        ]
+    )
 
     def handler(request):
-        calls.append(request.url.path)
-        if request.url.path == "/robots.txt":
-            return httpx.Response(200, text="User-agent: *\nAllow: /")
-        if len(calls) == 2:
-            return httpx.Response(
-                200,
-                text="""<article data-ean="9783442479226">
-                <a href="/artikel/123">Title</a>Du erhältst € 1,29</article>""",
-            )
-        return httpx.Response(429, headers={"Retry-After": "100000"})
+        calls.append(str(request.url))
+        return next(replies)
 
-    assert search(adapter, handler)[0].price == 1.29
+    assert search(adapter, handler)[0].price == 21.69
+    with pytest.raises(AdapterError, match="Product page not found") as error:
+        search(adapter, handler)
+    assert error.value.pause_seconds == 60
     with pytest.raises(AdapterError) as error:
         search(adapter, handler)
     assert error.value.pause_seconds == 100000
-    assert calls == ["/robots.txt", "/suchen", "/suchen"]
+    assert calls == ["https://www.rebuy.de/robots.txt", URL, URL, URL]
+
+
+def test_rebuy_url_is_normalized_and_restricted():
+    assert ItemCreate(title="T", rebuy_url=f" {URL}?ref=x#top ").rebuy_url == URL
+    assert ItemCreate(title="T").rebuy_url == ""
+    for url in (
+        "http://www.rebuy.de/verkaufen/buecher/x_1",
+        "https://www.rebuy.de.example.com/verkaufen/buecher/x_1",
+        "https://user@www.rebuy.de/verkaufen/buecher/x_1",
+        "https://www.rebuy.de:8443/verkaufen/buecher/x_1",
+        "https://www.rebuy.de/verkaufen/suche?query=123",
+        "https://www.rebuy.de/kaufen/buecher/x_1",
+        "https://127.0.0.1/verkaufen/buecher/x_1",
+    ):
+        with pytest.raises(ValidationError):
+            ItemCreate(title="T", rebuy_url=url)

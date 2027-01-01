@@ -29,15 +29,18 @@ from ..covers import (
 )
 from ..csv_import import parse_csv_import
 from ..database import utcnow
-from ..models import Item, PriceSnapshot, Session
-from ..prices import ItemChanged, check_item
+from ..models import Item, PriceAttempt, PriceSnapshot, Session
+from ..prices import ItemChanged, check_item, manual_due
 from ..schemas import (
     CsvImportError,
     CsvImportResult,
+    DueItem,
     ItemCreate,
     ItemRead,
     ItemUpdate,
+    ManualPlatform,
     ManualPrice,
+    Platform,
     PriceCheckResponse,
     PriceSnapshotRead,
     SuggestionsResponse,
@@ -146,6 +149,15 @@ def import_csv(
         failed=len(errors),
         errors=[CsvImportError(**error) for error in errors],
     )
+
+
+@router.get("/prices/due", response_model=list[DueItem])
+def list_due_prices(
+    platform: Platform = Query(default="momox"),
+    db: DbSession = Depends(get_db),
+    _session: Session = Depends(get_current_session),
+) -> list[DueItem]:
+    return manual_due(db, platform, utcnow())
 
 
 @router.get("/{item_id}", response_model=ItemRead)
@@ -291,6 +303,20 @@ def record_price(
     db.add(snapshot)
     db.commit()
     return snapshot
+
+
+@router.post("/{item_id}/prices/not-bought", status_code=status.HTTP_204_NO_CONTENT)
+def record_not_bought(
+    item_id: int,
+    payload: ManualPlatform,
+    db: DbSession = Depends(get_db),
+    _session: Session = Depends(get_current_session),
+) -> Response:
+    """Remember that the user looked and found no offer; keeps the last price."""
+    item = _get_item(db, item_id)
+    db.merge(PriceAttempt(item_id=item.id, platform=payload.platform, attempted_at=utcnow()))
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/{item_id}/prices/check", response_model=PriceCheckResponse)

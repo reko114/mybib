@@ -58,6 +58,7 @@
     {#if authState.authenticated}
       <nav class="nav" aria-label="Main">
         <a class={path === '/' ? 'active' : ''} href="/">{$t('nav.inventory')}</a>
+        <a class={path === '/momox' ? 'active' : ''} href="/momox">{$t('nav.momox')}</a>
         <a class={path === '/settings' ? 'active' : ''} href="/settings">
           {$t('nav.settings')}
         </a>

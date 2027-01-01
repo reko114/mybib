@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MediaType = Literal["book", "dvd", "bluray", "cd", "game", "manga", "map", "other"]
 ItemStatus = Literal["owned", "wishlist", "forsale", "sold", "lent", "disposed"]
@@ -17,6 +19,7 @@ class ItemBase(BaseModel):
     publisher: str = Field(default="", max_length=300)
     year: int | None = Field(default=None, ge=0, le=3000)
     identifier: str = Field(default="", max_length=64)
+    rebuy_url: str = Field(default="", max_length=500)
     edition: str = Field(default="", max_length=120)
     condition: str = Field(default="used", max_length=30)
     status: ItemStatus = "owned"
@@ -31,6 +34,22 @@ class ItemBase(BaseModel):
     sale_date: date | None = None
     buyer: str = Field(default="", max_length=200)
     invoice_number: str = Field(default="", max_length=120)
+
+    @field_validator("rebuy_url")
+    @classmethod
+    def check_rebuy_url(cls, value: str) -> str:
+        """Only selling pages: the server requests this URL. Drops query and fragment."""
+        value = value.strip()
+        if not value:
+            return ""
+        parts = urlsplit(value)
+        if (
+            parts.scheme != "https"
+            or parts.netloc.lower() not in ("rebuy.de", "www.rebuy.de")
+            or not re.fullmatch(r"/verkaufen/[A-Za-z0-9-]+/[A-Za-z0-9._~%-]+_[0-9]+", parts.path)
+        ):
+            raise ValueError("Expected https://www.rebuy.de/verkaufen/<category>/<title>_<id>")
+        return "https://www.rebuy.de" + parts.path
 
 
 class ItemCreate(ItemBase):
@@ -53,6 +72,18 @@ class ItemRead(ItemBase):
 class ManualPrice(BaseModel):
     platform: Platform
     price: float = Field(gt=0, le=9999.99, multiple_of=0.01, allow_inf_nan=False)
+
+
+class ManualPlatform(BaseModel):
+    platform: Platform
+
+
+class DueItem(BaseModel):
+    id: int
+    title: str
+    identifier: str
+    last_price: float | None
+    last_price_at: datetime | None
 
 
 class PriceSnapshotRead(BaseModel):
@@ -81,7 +112,7 @@ class PriceOfferRead(BaseModel):
 
 class PriceCheckPlatformResult(BaseModel):
     platform: str
-    status: Literal["ok", "no_results", "error", "disabled"]
+    status: Literal["ok", "no_results", "no_link", "manual", "error", "disabled"]
     error: str | None = None
     offers: list[PriceOfferRead] = Field(default_factory=list)
 
