@@ -71,6 +71,18 @@ def test_settings_defaults_and_update(client):
     assert response.json()["price_check_interval_days"] == 7
 
 
+def test_settings_count_automatically_checked_items(client):
+    login(client)
+    _create_item(client, status="forsale")
+    _create_item(client, status="forsale", rebuy_url=REBUY_URL)
+    _create_item(client, status="forsale", identifier="")
+    _create_item(client, status="owned")
+    for platforms, expected in [(["rebuy", "momox"], 2), (["rebuy"], 1), ([], 0)]:
+        body = {"enabled_platforms": platforms, "price_check_interval_days": 3}
+        data = client.put("/api/settings", json=body, headers=CSRF).json()
+        assert data["price_check_items"] == expected
+
+
 def test_map_and_for_sale_item(client):
     login(client)
     item = _create_item(
@@ -161,7 +173,7 @@ def test_price_check_stores_offers_and_fails_soft(client, monkeypatch):
     by_platform = {r["platform"]: r for r in data["results"]}
     assert by_platform["rebuy"]["status"] == "ok"
     assert by_platform["rebuy"]["offers"][0]["price"] == 7.5
-    assert by_platform["momox"]["status"] == "manual"
+    assert by_platform["momox"]["status"] == "error"
     assert len(data["snapshots"]) == 1
 
     prices = client.get(f"/api/items/{url_item_id}/prices").json()
@@ -169,7 +181,7 @@ def test_price_check_stores_offers_and_fails_soft(client, monkeypatch):
     assert prices[0]["platform"] == "rebuy"
     assert prices[0]["price"] == 7.5
     assert prices[0]["source"] == "provider"
-    assert set(client.get("/api/settings").json()["price_paused_until"]) == {"rebuy"}
+    assert set(client.get("/api/settings").json()["price_paused_until"]) == {"rebuy", "momox"}
 
 
 def test_manual_price_is_labelled_and_does_not_trigger_requests(client):

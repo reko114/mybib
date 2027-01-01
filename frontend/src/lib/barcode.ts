@@ -28,7 +28,7 @@ export function toEan(value: string): string {
   return /^(\d{8}|\d{13})$/.test(code) ? code : '';
 }
 
-/** Pages for the user to open. mybib itself never requests the search or momox. */
+/** Pages for the user to open. mybib itself never requests them. */
 export function rebuySearchUrl(identifier: string): string {
   const ean = toEan(identifier);
   return ean

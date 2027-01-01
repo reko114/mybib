@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
 from app.adapters.base import AdapterError, extract_price, normalize_ean
+from app.adapters.momox import MomoxAdapter
 from app.adapters.rebuy import RebuyAdapter
 from app.schemas import ItemCreate
 
@@ -137,3 +139,68 @@ def test_rebuy_url_is_normalized_and_restricted():
     ):
         with pytest.raises(ValidationError):
             ItemCreate(title="T", rebuy_url=url)
+
+
+BOOK = "9780066620732"
+
+
+def momox(status="offer", price="4.00", currency="eur", ean=BOOK):
+    """Reduced from real momox responses, recorded 2027-01-01."""
+    product = {"ean": ean, "type": "book", "title": "Just for Fun"} if ean else None
+    return json.dumps({"status": status, "price": price, "currency": currency, "product": product})
+
+
+def test_momox_offer_sends_one_identified_request_without_cookies():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, text=momox())
+
+    (offer,) = search(MomoxAdapter(), handler, "0-06-662073-2")
+    assert (offer.title, offer.price) == ("Just for Fun", 4.0)
+    assert offer.url == f"https://www.momox.at/offer/{BOOK}"
+    (request,) = calls
+    assert str(request.url) == f"https://api.momox.de/api/v4/media/offer/?ean={BOOK}"
+    assert request.headers["User-Agent"].startswith("mybib/")
+    assert request.headers["X-MARKETPLACE-ID"] == "momox_at"
+    assert "Cookie" not in request.headers
+
+
+def test_momox_no_offer():
+    assert MomoxAdapter().parse(momox("no_offer", None), BOOK, "") == []
+
+
+@pytest.mark.parametrize(
+    ("body", "message", "pause"),
+    [
+        (momox("product_error", None, ean=None), "Unknown product", 60),
+        (momox(ean="9783740823269"), "EAN mismatch", 60),
+        (momox("no_offer", None, ean="9783740823269"), "EAN mismatch", 60),
+        (momox(price="0.00"), "Price not found", 60),
+        (momox(price=None), "Price not found", 60),
+        (momox(currency="chf"), "Price not found", 60),
+        (momox("something_new"), "Unexpected API response", 3600),
+        ("[]", "Unexpected API response", 3600),
+        ("<html>", "Unexpected API response", 3600),
+    ],
+)
+def test_momox_never_guesses(body, message, pause):
+    with pytest.raises(AdapterError, match=message) as error:
+        MomoxAdapter().parse(body, BOOK, "")
+    assert error.value.pause_seconds == pause
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 429])
+def test_momox_pauses_a_day_when_refused(status):
+    with pytest.raises(AdapterError) as error:
+        search(MomoxAdapter(), lambda request: httpx.Response(status), BOOK)
+    assert error.value.pause_seconds == 86400
+
+
+def test_momox_invalid_identifier_sends_nothing():
+    def handler(request):
+        raise AssertionError("no request expected")
+
+    with pytest.raises(AdapterError, match="ISBN/EAN/UPC"):
+        search(MomoxAdapter(), handler, "Herr der Ringe")

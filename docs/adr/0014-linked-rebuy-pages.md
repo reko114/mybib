@@ -1,6 +1,6 @@
 # ADR-0014: Linked rebuy pages instead of searches
 
-- Status: Accepted
+- Status: Accepted; the momox decision is superseded by ADR-0015
 - Date: 2027-01-01
 - Supersedes: the search-based lookup in ADR-0005 and ADR-0012
 

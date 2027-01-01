@@ -21,6 +21,10 @@ class AdapterError(Exception):
         self.pause_seconds = pause_seconds
 
 
+class PageNotFound(AdapterError):
+    pass
+
+
 @dataclass
 class PriceOffer:
     title: str
@@ -67,15 +71,17 @@ def retry_after(value: str) -> int:
             return 0
 
 
-async def fetch(client: httpx.AsyncClient, url: str, limit: int) -> str:
+async def fetch(
+    client: httpx.AsyncClient, url: str, limit: int, headers: dict[str, str] | None = None
+) -> str:
     async with client.stream(
         "GET",
         url,
-        headers={"User-Agent": USER_AGENT, "Accept-Language": "de"},
+        headers={"User-Agent": USER_AGENT, "Accept-Language": "de", **(headers or {})},
         follow_redirects=False,
     ) as response:
         if response.status_code in (404, 410):
-            raise AdapterError("Product page not found", ITEM_PAUSE)
+            raise PageNotFound("Product page not found", ITEM_PAUSE)
         if response.status_code != 200:
             pause = DAY if response.status_code in (401, 403, 429) else 3600
             raise AdapterError(
@@ -94,8 +100,6 @@ class PriceAdapter:
     name: str
     label: str
     origin: str
-    # False: the platform does not admit automated requests; the UI only links to it.
-    automatic = True
     # Item attribute holding the product page URL supplied by the user.
     link_field = ""
     _rules: Protego | None = None

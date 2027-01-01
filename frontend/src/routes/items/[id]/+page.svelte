@@ -253,7 +253,9 @@
                   {$t('item.paused')}
                 {:else if /robots\.txt|Browser verification|HTTP (401|403|429)/.test(result.error)}
                   {$t('item.restricted')}
-                {:else if result.error === 'EAN mismatch'}
+                {:else if result.error === 'Unknown product'}
+                  {$t('item.unknownProduct')}
+                {:else if result.error === 'EAN mismatch' && result.platform === 'rebuy'}
                   {$t('item.eanMismatch')}
                 {:else if result.error === 'Product page not found'}
                   {$t('item.linkDead')}
@@ -264,8 +266,6 @@
             {/if}
             {#if result.status === 'no_link'}
               <span class="price-sub">{$t('item.noLink')}</span>
-            {:else if result.status === 'manual'}
-              <span class="price-sub">{$t('item.manualOnly')}</span>
             {/if}
             {#if result.status !== 'ok' && result.status !== 'disabled' && buybackSites[result.platform]}
               <a href={buybackSites[result.platform]} target="_blank" rel="noopener noreferrer">

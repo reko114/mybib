@@ -3,8 +3,9 @@
  * It reads that page only, sends no request and hands the result to mybib in the URL fragment.
  */
 function readOffer(target: string): void {
-  const ean = /^\/offer\/(\d{8,13})/.exec(location.pathname)?.[1];
-  if (!/(^|\.)momox\.(at|de)$/.test(location.hostname) || !ean) {
+  // momox also uses hyphenated addresses such as /offer/978-0066620732.
+  const ean = /^\/offer\/([\d-]+)/.exec(location.pathname)?.[1].replace(/-/g, '') ?? '';
+  if (!/(^|\.)momox\.(at|de)$/.test(location.hostname) || !/^\d{8,13}$/.test(ean)) {
     alert('mybib: momox.at/offer/…?');
     return;
   }

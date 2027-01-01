@@ -112,7 +112,7 @@ class PriceOfferRead(BaseModel):
 
 class PriceCheckPlatformResult(BaseModel):
     platform: str
-    status: Literal["ok", "no_results", "no_link", "manual", "error", "disabled"]
+    status: Literal["ok", "no_results", "no_link", "error", "disabled"]
     error: str | None = None
     offers: list[PriceOfferRead] = Field(default_factory=list)
 
@@ -161,6 +161,7 @@ class AppSettingsRead(BaseModel):
     enabled_platforms: list[str]
     price_check_interval_days: int
     price_paused_until: dict[str, datetime]
+    price_check_items: int
 
 
 class AppSettingsUpdate(BaseModel):

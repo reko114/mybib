@@ -64,7 +64,7 @@ export interface PriceOffer {
 
 export interface PriceCheckPlatformResult {
   platform: string;
-  status: 'ok' | 'no_results' | 'no_link' | 'manual' | 'error' | 'disabled';
+  status: 'ok' | 'no_results' | 'no_link' | 'error' | 'disabled';
   error?: string | null;
   offers: PriceOffer[];
 }
@@ -96,6 +96,7 @@ export interface AppSettings {
   enabled_platforms: Platform[];
   price_check_interval_days: number;
   price_paused_until: Record<string, string>;
+  price_check_items: number;
 }
 
 export interface CsvImportError {

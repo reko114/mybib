@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from ..database import utcnow
 from ..models import Session
+from ..prices import scheduled_count
 from ..schemas import AppSettingsRead, AppSettingsUpdate
 from ..security import get_current_session, get_db
 from ..settings_store import (
@@ -31,6 +32,7 @@ def read_settings(
             name: until for name in enabled if (until := paused_until(db, name, now))
         },
         price_check_interval_days=get_check_interval(db),
+        price_check_items=scheduled_count(db),
     )
 
 

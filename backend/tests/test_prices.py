@@ -1,6 +1,8 @@
+import asyncio
 from datetime import datetime, timedelta
 
 import httpx
+import pytest
 from conftest import CSRF, login
 from sqlalchemy import select
 
@@ -26,7 +28,7 @@ def test_fifty_items_one_per_tick_and_interval(client, monkeypatch):
     state.http_client_factory = lambda timeout: httpx.AsyncClient(trust_env=False)
     with state.SessionLocal() as db:
         set_check_interval(db, 3)
-        set_enabled_platforms(db, ["rebuy", "momox"])
+        set_enabled_platforms(db, ["rebuy"])
         for status in ("owned", "lent", "sold", "disposed", "wishlist"):
             db.add(Item(title="Skip", identifier="9783442479226", status=status, rebuy_url=LINK))
         db.add(Item(title="Skip", status="forsale", identifier="  ", rebuy_url=LINK))
@@ -66,6 +68,7 @@ def test_platform_pause_shared_with_manual_and_snapshot_cascade(client, monkeypa
     monkeypatch.setattr(prices, "utcnow", lambda: now)
     monkeypatch.setattr(ADAPTERS["rebuy"], "search", search)
     with state.SessionLocal() as db:
+        set_enabled_platforms(db, ["rebuy"])
         for i in range(12345678, 12345681):
             db.add(Item(title="Title", status="forsale", identifier=str(i), rebuy_url=LINK))
         db.commit()
@@ -98,13 +101,57 @@ def test_without_link_nothing_is_requested_or_paused(client):
         transport=httpx.MockTransport(refuse)
     )
     with state.SessionLocal() as db:
+        set_enabled_platforms(db, ["rebuy"])
         db.add(Item(title="Title", status="forsale", identifier="9783442479226"))
         db.commit()
     results = client.post("/api/items/1/prices/check", headers=CSRF).json()["results"]
-    assert {r["platform"]: r["status"] for r in results} == {"rebuy": "no_link", "momox": "manual"}
+    assert {r["platform"]: r["status"] for r in results} == {
+        "rebuy": "no_link",
+        "momox": "disabled",
+    }
     with state.SessionLocal() as db:
         assert not db.scalar(select(PriceAttempt))
         assert not db.scalar(select(Setting).where(Setting.key.startswith("price_resume_")))
+
+
+def test_scheduler_waits_four_to_six_minutes(monkeypatch):
+    delays = []
+
+    async def sleep(seconds):
+        delays.append(seconds)
+        if len(delays) > 50:
+            raise asyncio.CancelledError
+
+    async def run_due(state):
+        pass
+
+    monkeypatch.setattr(prices.asyncio, "sleep", sleep)
+    monkeypatch.setattr(prices, "run_due", run_due)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(prices.schedule_prices(None))
+    assert all(240 <= delay <= 360 for delay in delays)
+    assert len(set(delays)) > 1
+
+
+def test_momox_is_scheduled_without_rebuy_link(client, monkeypatch):
+    state = client.app.state
+    calls = []
+
+    async def search(identifier, url, client):
+        calls.append(identifier)
+        return [PriceOffer(title="Title", price=4.0)]
+
+    monkeypatch.setattr(ADAPTERS["momox"], "search", search)
+    with state.SessionLocal() as db:
+        db.add(Item(title="Owned", status="owned", identifier="9783442479226"))
+        db.add(Item(title="Title", status="forsale", identifier="9780066620732"))
+        db.commit()
+    client.portal.call(prices.run_due, state)
+    client.portal.call(prices.run_due, state)
+    assert calls == ["9780066620732"]
+    with state.SessionLocal() as db:
+        (snapshot,) = db.scalars(select(PriceSnapshot)).all()
+        assert (snapshot.platform, snapshot.price) == ("momox", 4.0)
 
 
 def test_discard_stale_result(client, monkeypatch):
